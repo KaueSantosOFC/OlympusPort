@@ -1,0 +1,31 @@
+# Gerado a partir da dump do jogo: nunca no repositorio
+switch/source/game/
+boot-linked.bin
+*.bin.idx
+tcache_aot*
+dksh_pack*
+dksh_extra*
+recipes-hash2-aes.bin
+
+# Saidas de build e de ferramentas
+out/
+switch/build*/
+switch/gpulib/build/
+*.o
+/switch/**/*.d
+/tools/**/*.d
+*.a
+*.elf
+*.nro
+*.nso
+*.nacp
+*.map
+*.lst
+gmon.out
+__pycache__/
+*.pyc
+
+# Local
+tools/console_ip.txt
+.venv*/
+*.log
