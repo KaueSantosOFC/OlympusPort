@@ -1,0 +1,4 @@
+# devkitA64 plus what UAM's build needs (meson, bison/flex, python mako), valgrind for checking it
+# and cmake/libxml2 for envytools' envydis (Maxwell disassembly of UAM output)
+FROM docker.io/devkitpro/devkita64
+RUN apt-get update && apt-get install -y --no-install-recommends meson ninja-build bison flex python3-mako g++ valgrind cmake libxml2-dev pkg-config && rm -rf /var/lib/apt/lists/*
