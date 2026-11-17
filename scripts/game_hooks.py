@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Hand hooks in the recompiled game code (switch/source/game/*.c), applied again after a
+regeneration (scripts/recompile_all.py writes these files from scratch).
+
+    python3 scripts/game_hooks.py          apply every hook not applied yet (idempotent)
+    python3 scripts/game_hooks.py --check  report which are applied
+
+Each hook finds its file by a label of the translated code, replaces one exact statement, and
+declares the C function it calls (implemented in switch/source/x64ctx.c).
+"""
+import glob
+import os
+import sys
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "switch", "source", "game")
+
+HOOKS = [
+    {
+        # A280 (2026-12-07): the HDR luminance passes (f_0x1642d0, HDRLuminance.fx, programs 6-10) set vertex slots 0
+        # and 2 of the context and switch techniques with mask 0xffffff9f, which skips the clearing of the other slots (bit
+        # 0x40 of f_0x1aae70); the inline-vertex draw f_0x1a4b50 sums every enabled slot into the stride. After a mesh draw
+        # that left slot 1 on (rain drawn straight into the scene, without the composite passes 59/45 that clear the
+        # slots), the stride came out 28 and the count 0x3c/28 = 2: the exposure chain drew nothing, its 1x1 kept a stale
+        # value (exposure frozen for minutes) and, once cleared after "last checkpoint", 0: white screen. The other
+        # slots cleared at its entry, as the bit 0x40 does; live_cmd "hdrslots 0|1"
+        "name": "slots de vertice antes da luminancia HDR (f_0x1642d0)",
+        "label": "L_0x1642d0:",
+        "old": "L_0x1642d0:\n    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "new": "L_0x1642d0:\n    /* gow3 hook (scripts/game_hooks.py): the context's vertex slots cleared before the HDR luminance passes */\n"
+               "    gow3_hdr_slots(*(uint64_t*)((IMG + 0x14b78c0ULL)));\n"
+               "    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "decl": "void gow3_hdr_slots(uint64_t context); /* x64ctx.c */",
+    },
+    {
+        # A267: the tiles' depth ranges of f_0x1fbbc0 by switch/source/native_tiles.c (the same float
+        # operations in the same order, without the translated horizontal sums); live_cmd "ntiles 0|1|2"
+        "name": "ladrilhos nativos (f_0x1fbbc0)",
+        "label": "L_0x1fbbc0:",
+        "old": "L_0x1fbbc0:\n    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "new": "L_0x1fbbc0:\n    /* gow3 hook (scripts/game_hooks.py): the native version (native_tiles.c) */\n"
+               "    if (g_gow3_ntiles && gow3_tiles(ctx)) return;\n"
+               "    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "decl": "struct X64Ctx; extern volatile int g_gow3_ntiles; int gow3_tiles(struct X64Ctx *ctx); /* native_tiles.c */",
+    },
+    {
+        # log 209, from GOW3rehooked (FillColorLattice): the colour LUT's 32 jobs of f_0x1e08c0 only
+        # when the block they read changed since that half of the buffer was filled
+        "name": "LUT de cor (0x16600a)",
+        "label": "L_0x16600a:",
+        "old": "L_0x16600a:\n    R_rsi = (uint64_t)(uint32_t)(0x20ULL);",
+        "new": "L_0x16600a:\n    /* gow3 hook (scripts/game_hooks.py): the colour LUT's 32 jobs only when its inputs changed */\n"
+               "    R_rsi = gow3_lattice_jobs(R_rbx);",
+        "decl": "uint64_t gow3_lattice_jobs(uint64_t effect); /* x64ctx.c */",
+    },
+    {
+        # log 211, from GOW3rehooked (011A5DF6): the job queue's spin lock released before
+        # sceKernelSignalSema wakes a worker (it found the lock still held); live_cmd "jobq 0|1"
+        "name": "fila de jobs: soltar antes de sinalizar (0x1a5df6)",
+        "label": "L_0x1a5df6:",
+        "old": 'L_0x1a5df6:\n    R_rdi = (uint64_t)(*(uint64_t*)((IMG + 0x14ba6e8ULL)));',
+        "new": 'L_0x1a5df6:\n    /* gow3 hook (scripts/game_hooks.py): the job queue unlocked before its workers are signalled */\n    ctx->hook_flag = g_gow3_jobq_unlock_first;\n    if (ctx->hook_flag) __atomic_store_n((uint64_t*)((IMG + 0x14ba6e0ULL)), 0, __ATOMIC_SEQ_CST);\n    R_rdi = (uint64_t)(*(uint64_t*)((IMG + 0x14ba6e8ULL)));',
+        "decl": 'extern volatile int g_gow3_jobq_unlock_first; /* x64ctx.c */',
+    },
+    {
+        "name": "fila de jobs: troca original pulada (0x1a5e09)",
+        "label": "L_0x1a5e09:",
+        "old": 'L_0x1a5e09:\n    {\n        uint64_t *_mptr = (uint64_t*)((IMG + 0x14ba6e0ULL));\n        uint64_t _val = (uint64_t)R_rax, _tmp;\n        if (((uintptr_t)_mptr & 7) == 0) _tmp = __atomic_exchange_n(_mptr, _val, __ATOMIC_SEQ_CST);\n        else { _tmp = *_mptr; *_mptr = _val; }\n        __atomic_thread_fence(__ATOMIC_SEQ_CST); /* x86 locked ops are full barriers */\n        R_rax = (uint64_t)(_tmp);\n    }',
+        "new": 'L_0x1a5e09:\n    if (ctx->hook_flag) R_rax = 1; /* gow3 hook: unlocked above; the token it held */\n    else {\n        uint64_t *_mptr = (uint64_t*)((IMG + 0x14ba6e0ULL));\n        uint64_t _val = (uint64_t)R_rax, _tmp;\n        if (((uintptr_t)_mptr & 7) == 0) _tmp = __atomic_exchange_n(_mptr, _val, __ATOMIC_SEQ_CST);\n        else { _tmp = *_mptr; *_mptr = _val; }\n        __atomic_thread_fence(__ATOMIC_SEQ_CST); /* x86 locked ops are full barriers */\n        R_rax = (uint64_t)(_tmp);\n    }',
+        "decl": 'extern volatile int g_gow3_jobq_unlock_first; /* x64ctx.c */',
+    },
+    {
+        # A276 (step 3 of the memory work): the level pool's chunks above its used mark given back to the heap, in the
+        # engine's frame right after f_0x1c99b0 (its compaction); switch/source/pool_trim.c
+        "name": "pool de nivel: devolver acima do topo (f_0x1ea670)",
+        "label": "L_0x1ea8e9:",
+        "old": "L_0x1ea8e9:\n    ctx->rsp -= 8; *(uint64_t*)ctx->rsp = ctx->image_base + 0x1ea8eeULL;",
+        "new": "L_0x1ea8e9:\n    /* gow3 hook (scripts/game_hooks.py): the level pool above its top back to the heap (pool_trim.c) */\n"
+               "    gow3_pool_trim(ctx);\n"
+               "    ctx->rsp -= 8; *(uint64_t*)ctx->rsp = ctx->image_base + 0x1ea8eeULL;",
+        "decl": "struct X64Ctx; void gow3_pool_trim(struct X64Ctx *ctx); /* pool_trim.c */",
+    },
+    {
+        # A276: who allocates in the level pool (f_0x1c8a90 raises its used mark); another thread stops the give-back
+        "name": "pool de nivel: quem aloca (f_0x1c8a90)",
+        "label": "L_0x1c8a90:",
+        "old": "L_0x1c8a90:\n    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "new": "L_0x1c8a90:\n    /* gow3 hook (scripts/game_hooks.py): the pool's allocating thread (pool_trim.c) */\n"
+               "    gow3_pool_alloc_seen(ctx);\n"
+               "    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "decl": "struct X64Ctx; void gow3_pool_alloc_seen(struct X64Ctx *ctx); /* pool_trim.c */",
+    },
+]
+
+
+def file_with(label):
+    for path in sorted(glob.glob(os.path.join(ROOT, "*.c"))):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            if "\n" + label + "\n" in f.read():
+                return path
+    return None
+
+
+def main():
+    check = "--check" in sys.argv
+    status = 0
+    for hook in HOOKS:
+        path = file_with(hook["label"])
+        if not path:
+            print(f"{hook['name']}: rotulo {hook['label']} nao encontrado")
+            status = 1
+            continue
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        if hook["new"] in text:
+            print(f"{hook['name']}: aplicado ({os.path.basename(path)})")
+            continue
+        if check:
+            print(f"{hook['name']}: NAO aplicado ({os.path.basename(path)})")
+            status = 1
+            continue
+        if text.count(hook["old"]) != 1:
+            print(f"{hook['name']}: trecho esperado nao encontrado exatamente uma vez em {os.path.basename(path)}")
+            status = 1
+            continue
+        text = text.replace(hook["old"], hook["new"])
+        if hook["decl"] not in text:
+            at = text.index("\n", text.index("#include")) + 1
+            text = text[:at] + hook["decl"] + "\n" + text[at:]
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        print(f"{hook['name']}: aplicado agora ({os.path.basename(path)})")
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())
