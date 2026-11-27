@@ -1,0 +1,2 @@
+Headers the console build (switch/gpulib, GOW3_AOT_CONSOLE) takes from tools/aot/include: only these two, not the
+host overrides (common/arch.h, srt.h) beside them. Keep them equal to tools/aot/include (copies, A204).
