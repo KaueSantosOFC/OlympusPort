@@ -38,7 +38,8 @@ A lista completa está em [docs/switch/PENDENCIAS_2026-12-03.md](docs/switch/PEN
   - [Python 3](https://www.python.org/downloads/) (no Windows, marque "Add python.exe to PATH" no instalador);
   - [Docker Desktop](https://www.docker.com/products/docker-desktop/) ou [Podman](https://podman.io) (no Linux, o
     pacote `podman` ou `docker`).
-  - Uns 8 GB livres para o build, mais o espaço do jogo no cartão SD (uns 48 GB).
+  - Uns 8 GB livres para o build, mais o espaço do jogo no cartão SD (uns 48 GB, ou uns 32 GB
+    sem os vídeos bônus).
 
 Todo o resto (devkitPro, compiladores, pacotes de Python) vem dentro do contêiner de build, montado na primeira vez.
 
@@ -105,7 +106,9 @@ compartilhada com o contêiner é lenta) e só o pacote volta para a pasta.
 
 1. Copie a pasta `switch` de `out/pacote` para a raiz do cartão SD.
 2. Copie a sua dump para `sdmc:/switch/gow3/game/CUSA01623/` (base e atualização separadas: copie a base e depois a
-   atualização por cima).
+   atualização por cima). Os vídeos bônus (Tesouros > Vídeos, os bastidores do jogo) podem ficar de fora: sem
+   `EXEC/CINEMATICS/BONUS*.BSF` e `EXEC/SOUNDS/STREAMS_PS4/CINEMATICS/BONUS*.XVAG` o jogo ocupa uns 32 GB em vez de
+   48 GB. Ao escolher um vídeo que não está no cartão, aparece um aviso e o jogo continua no menu.
 3. No Sphaira, crie um forwarder de `sdmc:/switch/gow3/gow3_switch.nro` com **espaço de endereços de 39 bits** e
    **4 núcleos**, e abra o jogo sempre por ele.
 

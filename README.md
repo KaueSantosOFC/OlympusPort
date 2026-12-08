@@ -36,7 +36,8 @@ The full list (in Portuguese) is in [docs/switch/PENDENCIAS_2026-12-03.md](docs/
   - [Python 3](https://www.python.org/downloads/) (on Windows, tick "Add python.exe to PATH" in the installer);
   - [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [Podman](https://podman.io) (on Linux, the
     `podman` or `docker` package).
-  - About 8 GB free for the build, plus room for the game on the SD card (about 48 GB).
+  - About 8 GB free for the build, plus room for the game on the SD card (about 48 GB, or about
+    32 GB without the bonus videos).
 
 Everything else (devkitPro, the compilers, Python packages) comes inside the build container, which is set up on the
 first run.
@@ -103,7 +104,9 @@ volume (a folder shared with the container is slow there) and only the package i
 
 1. Copy the `switch` folder from `out/pacote` to the root of the SD card.
 2. Copy your dump to `sdmc:/switch/gow3/game/CUSA01623/` (base and update apart: copy the base, then the update over
-   it).
+   it). The bonus videos (the behind-the-scenes videos of the main menu) may be left out: without
+   `EXEC/CINEMATICS/BONUS*.BSF` and `EXEC/SOUNDS/STREAMS_PS4/CINEMATICS/BONUS*.XVAG` the game takes about 32 GB instead
+   of 48 GB. Picking a video that is not on the card shows a notice and the game stays in the menu.
 3. In Sphaira, create a forwarder of `sdmc:/switch/gow3/gow3_switch.nro` with the **39-bit address space** and
    **4 CPU cores**, and always start the game from it.
 

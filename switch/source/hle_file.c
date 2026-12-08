@@ -20,6 +20,7 @@
 #include "../include/hle.h"
 #include "../include/gow3_settings.h"
 #include "../include/lazy_mem.h"
+#include "../include/ui_choice.h"
 
 #define SCE_ERR(n) ((uint64_t)(int64_t)(int32_t)(0x80020000u | (uint32_t)(n)))
 #define MAX_FILES 256
@@ -245,10 +246,44 @@ static int list_directory(GFile *f, const char *path) {
  * waits switched out and the HLE lock serves the others meanwhile (log 214: they held it) */
 typedef struct { const char *path; struct stat *st; int rc, err; } StatJob;
 static void stat_job(void *arg) { StatJob *j = arg; j->rc = stat(j->path, j->st); j->err = j->rc ? errno : 0; }
+/* A304: the bonus videos (EXEC/CINEMATICS/BONUS*.BSF and their sound, SOUNDS/STREAMS_PS4/CINEMATICS/BONUS*.XVAG: 16.4 of
+ * the 48 GB) may be left off the SD card. Opening one that is not there shows a notice; the game itself goes back to
+ * its menu. sdmc:/switch/gow3/simular_sem_bonus makes them missing for a test, deleting nothing */
+static int is_bonus_media(const char *path, int video_only) {
+    static const char key[] = "/CINEMATICS/BONUS";
+    const char *b = NULL;
+    for (const char *c = path; *c && !b; c++)
+        if (!strncasecmp(c, key, sizeof(key) - 1)) b = c;
+    if (!b) return 0;
+    const char *dot = strrchr(b, '.');
+    return dot && (!strcasecmp(dot, ".BSF") || (!video_only && !strcasecmp(dot, ".XVAG")));
+}
+static int s_bonus_sim = -1;
+static uint64_t s_bonus_notice_at;
+static void bonus_missing(const char *path) {
+    if (!is_bonus_media(path, 1)) return;
+    const uint64_t now = armGetSystemTick();
+    if (s_bonus_notice_at && armTicksToNs(now - s_bonus_notice_at) < 8000000000ULL) return;
+    s_bonus_notice_at = now;
+    if (g_gow3_log_file) { fprintf(g_gow3_log_file, "[FILE] video bonus fora do SD: %s\n", path); gow3_log_flush(); }
+    ui_notice_show("Vídeo bônus fora do cartão SD",
+                   "Este vídeo não foi copiado (os bônus somam 16 GB). Para assistir,\n"
+                   "copie para o cartão EXEC/CINEMATICS/BONUS*.BSF e\n"
+                   "EXEC/SOUNDS/STREAMS_PS4/CINEMATICS/BONUS*.XVAG.", 6);
+}
+
 static int stat_off(const char *path, struct stat *st, int *err) {
+    if (s_bonus_sim < 0) s_bonus_sim = access("sdmc:/switch/gow3/simular_sem_bonus", F_OK) == 0;
+    if (s_bonus_sim && is_bonus_media(path, 0)) {
+        bonus_missing(path);
+        if (err) *err = ENOENT;
+        errno = ENOENT;
+        return -1;
+    }
     StatJob j = {path, st, 0, 0};
     hle_offload(stat_job, &j);
     if (err) *err = j.err;
+    if (j.rc && j.err == ENOENT) bonus_missing(path);
     return j.rc;
 }
 typedef struct { const char *path, *mode; FILE *fp; int err; } OpenJob;

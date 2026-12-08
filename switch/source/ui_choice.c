@@ -236,3 +236,37 @@ const uint32_t *ui_choice_panel_lock(uint32_t *version) {
 }
 
 void ui_choice_panel_unlock(void) { mutexUnlock(&s_lock); }
+
+/* ---- the notice (A304) ---- */
+static Mutex s_notice_lock;
+static uint32_t s_notice[UI_PANEL_W * UI_NOTICE_H];
+static uint32_t s_notice_version;
+static uint64_t s_notice_until; /* system tick */
+
+void ui_notice_show(const char *title, const char *text, int seconds) {
+    if (!ui_font_ready()) return;
+    mutexLock(&s_notice_lock);
+    fill_rect(s_notice, 0, 0, UI_PANEL_W, UI_NOTICE_H, COL(20, 16, 14));
+    fill_rect(s_notice, 0, 0, UI_PANEL_W, 3, COL(150, 30, 24));
+    fill_rect(s_notice, 0, UI_NOTICE_H - 3, UI_PANEL_W, 3, COL(150, 30, 24));
+    draw_text(s_notice, 28, 40, 26, COL(235, 225, 205), title, UI_PANEL_W - 28);
+    const char *line = text;
+    for (int n = 0, y = 76; line && n < 3; n++, y += 26) {
+        draw_text(s_notice, 28, y, 20, COL(200, 190, 175), line, UI_PANEL_W - 28);
+        line = strchr(line, '\n');
+        if (line) line++;
+    }
+    s_notice_version++;
+    s_notice_until = armGetSystemTick() + armNsToTicks((uint64_t)seconds * 1000000000ULL);
+    mutexUnlock(&s_notice_lock);
+    log_line("[UI] aviso: %s (%d s)\n", title, seconds);
+}
+
+const uint32_t *ui_notice_panel_lock(uint32_t *version) {
+    if (!s_notice_until || armGetSystemTick() > s_notice_until) return NULL;
+    mutexLock(&s_notice_lock);
+    *version = s_notice_version;
+    return s_notice;
+}
+
+void ui_notice_panel_unlock(void) { mutexUnlock(&s_notice_lock); }

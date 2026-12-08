@@ -36,7 +36,8 @@ La lista completa (en portugués) está en [docs/switch/PENDENCIAS_2026-12-03.md
   - [Python 3](https://www.python.org/downloads/) (en Windows, marca "Add python.exe to PATH" en el instalador);
   - [Docker Desktop](https://www.docker.com/products/docker-desktop/) o [Podman](https://podman.io) (en Linux, el
     paquete `podman` o `docker`).
-  - Unos 8 GB libres para la compilación, más el espacio del juego en la tarjeta SD (unos 48 GB).
+  - Unos 8 GB libres para la compilación, más el espacio del juego en la tarjeta SD (unos 48 GB, o unos
+    32 GB sin los vídeos extra).
 
 Todo lo demás (devkitPro, compiladores, paquetes de Python) viene dentro del contenedor de compilación, que se
 prepara la primera vez.
@@ -106,7 +107,9 @@ el código sale idéntico al que se probó. En Windows y macOS la compilación c
 
 1. Copia la carpeta `switch` de `out/pacote` a la raíz de la tarjeta SD.
 2. Copia tu dump a `sdmc:/switch/gow3/game/CUSA01623/` (base y actualización separadas: copia la base y luego la
-   actualización encima).
+   actualización encima). Los vídeos extra (los vídeos detrás de cámaras del menú principal) pueden quedarse fuera:
+   sin `EXEC/CINEMATICS/BONUS*.BSF` y `EXEC/SOUNDS/STREAMS_PS4/CINEMATICS/BONUS*.XVAG` el juego ocupa unos 32 GB en
+   lugar de 48 GB. Al elegir un vídeo que no está en la tarjeta, aparece un aviso y el juego sigue en el menú.
 3. En Sphaira, crea un forwarder de `sdmc:/switch/gow3/gow3_switch.nro` con **espacio de direcciones de 39 bits** y
    **4 núcleos**, y abre el juego siempre desde él.
 

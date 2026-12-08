@@ -5112,3 +5112,8 @@ sessao compara.
   gow3_rp_threads_set (A283), que faltavam para ligar a ferramenta do PC.
 - O console entrou em repouso no meio do [Y] (uma hora sem apertar nada); o [Y] esperou e seguiu ao acordar.
   A305 (b3092bfc): appletSetAutoSleepDisabled(true) durante o [Y] e de volta no fim.
+- A304 (videos bonus opcionais): EXEC/CINEMATICS/BONUS*.BSF e SOUNDS/STREAMS_PS4/CINEMATICS/BONUS*.XVAG (16,4 GB) podem
+  ficar de fora do SD. Abrir (ou stat) um que nao esta la mostra por 6 s o aviso "Video bonus fora do cartao SD"
+  (ui_notice_show em ui_choice.c, um painel de 760x150 com a fonte do sistema, desenhado pelo DrawPanelOverlay).
+  sdmc:/switch/gow3/simular_sem_bonus faz os bonus faltarem sem apagar nada. No console (Tesouros > Videos >
+  "A criacao de God of War III"): o aviso aparece, o jogo continua no menu a 60 FPS e responde; de novo na 2a vez.

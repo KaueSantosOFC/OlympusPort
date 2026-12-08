@@ -8983,9 +8983,11 @@ struct PanelImage {
     DkImage image{};
     uint32_t version = ~0u;
 };
-PanelImage g_choice_panel, g_settings_panel;
+PanelImage g_choice_panel, g_settings_panel, g_notice_panel;
 
-void DrawPanelOverlay(const DkImageView& fb, PanelImage& pi, const uint32_t* (*lock)(uint32_t*), void (*unlock)()) {
+/* `ph`: the panel's rows (UI_PANEL_W wide; the notice is shorter, A304) */
+void DrawPanelOverlay(const DkImageView& fb, PanelImage& pi, const uint32_t* (*lock)(uint32_t*), void (*unlock)(),
+                      uint32_t ph = UI_PANEL_H) {
     uint32_t version;
     const uint32_t* panel = lock(&version);
     if (!panel) {
@@ -8998,7 +9000,7 @@ void DrawPanelOverlay(const DkImageView& fb, PanelImage& pi, const uint32_t* (*l
         maker.flags = DkImageFlags_Usage2DEngine;
         maker.format = DkImageFormat_RGBA8_Unorm;
         maker.dimensions[0] = UI_PANEL_W;
-        maker.dimensions[1] = UI_PANEL_H;
+        maker.dimensions[1] = ph;
         DkImageLayout layout;
         dkImageLayoutInitialize(&layout, &maker);
         pi.mem = MakeBlock(uint32_t(dkImageLayoutGetSize(&layout)), DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
@@ -9010,9 +9012,9 @@ void DrawPanelOverlay(const DkImageView& fb, PanelImage& pi, const uint32_t* (*l
     }
     DkImageView view;
     dkImageViewDefaults(&view, &pi.image);
-    const DkImageRect rect{0, 0, 0, UI_PANEL_W, UI_PANEL_H, 1};
+    const DkImageRect rect{0, 0, 0, UI_PANEL_W, ph, 1};
     if (version != pi.version) {
-        const DkGpuAddr at = Upload(panel, UI_PANEL_W * UI_PANEL_H * 4, 256);
+        const DkGpuAddr at = Upload(panel, UI_PANEL_W * ph * 4, 256);
         if (at) {
             const DkCopyBuf src{at, 0, 0};
             dkCmdBufCopyBufferToImage(g_cmd, &src, &view, &rect, 0);
@@ -9023,7 +9025,7 @@ void DrawPanelOverlay(const DkImageView& fb, PanelImage& pi, const uint32_t* (*l
     unlock();
     if (pi.version != version) return;
     /* 1:1 at 1280x720, scaled with the screen (docked 1080p) */
-    const uint32_t w = UI_PANEL_W * uint32_t(g_window_h) / 720, h = UI_PANEL_H * uint32_t(g_window_h) / 720;
+    const uint32_t w = UI_PANEL_W * uint32_t(g_window_h) / 720, h = ph * uint32_t(g_window_h) / 720;
     const uint32_t x = (uint32_t(g_window_w) - w) / 2, y = (uint32_t(g_window_h) - h) / 2;
     const DkImageRect dst{x, y, 0, w, h, 1};
     dkCmdBufBlitImage(g_cmd, &view, &rect, &fb, &dst, DkBlitFlag_FilterLinear, 0);
@@ -9032,6 +9034,7 @@ void DrawPanelOverlay(const DkImageView& fb, PanelImage& pi, const uint32_t* (*l
 void DrawChoiceOverlay(const DkImageView& fb) {
     DrawPanelOverlay(fb, g_choice_panel, ui_choice_panel_lock, ui_choice_panel_unlock);
     DrawPanelOverlay(fb, g_settings_panel, ui_settings_panel_lock, ui_settings_panel_unlock);
+    DrawPanelOverlay(fb, g_notice_panel, ui_notice_panel_lock, ui_notice_panel_unlock, UI_NOTICE_H);
 }
 
 /* A297: the game's brightness option (GOW3rehooked 49b77cf). Its 0 to 100 sends a VideoOut gamma of 1.2 to 0.8

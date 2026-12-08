@@ -61,6 +61,11 @@ const uint32_t* ui_settings_panel_lock(uint32_t* version) {
     return nullptr;
 }
 void ui_settings_panel_unlock(void) {}
+const uint32_t* ui_notice_panel_lock(uint32_t* version) {
+    (void)version;
+    return nullptr;
+}
+void ui_notice_panel_unlock(void) {}
 /* the player's settings (switch/source/settings.c, A215): the defaults */
 Gow3Settings g_settings = {GOW3_DEFAULT_LINES, GOW3_DEFAULT_FPS_CAP, GOW3_DEFAULT_CPU_MHZ, GOW3_DEFAULT_GPU_MHZ, GOW3_DEFAULT_MEM_MHZ, 1, 1, 0, 0};
 /* the cutscene counter (switch/source/hle_file.c, A229) */
