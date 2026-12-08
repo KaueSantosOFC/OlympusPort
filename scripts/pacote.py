@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """From your PS4 dump to the Switch package, every step in order (gerar.sh runs it in the build container).
 
-    python3 scripts/pacote.py <dump> [--de ETAPA] [--ate ETAPA] [--jobs N] [--limpo] [--receitas FILE]
+    python3 scripts/pacote.py <dump> [--atualizacao DIR] [--de ETAPA] [--ate ETAPA] [--jobs N] [--limpo]
+                              [--receitas FILE]
 
-<dump> is the game's folder with the 01.02 update applied (eboot.bin, sce_module, sce_sys, EXEC). Steps:
+<dump> is the game's folder (eboot.bin, sce_module, sce_sys, EXEC) with the 01.02 update applied, or the base game
+with the update's folder in --atualizacao (its eboot.bin, sce_module and sce_sys are used). Steps:
 
   imagem   scripts/prepare.py and scripts/link_modules.py: out/eboot.elf and out/boot-linked.bin (the executable
            linked with the modules the game ships, libc and Fios2)
@@ -88,16 +90,34 @@ def check(name, value, ref):
                              'DIFERENTE do build testado (outra dump ou scripts mudados: teste antes de distribuir)'))
 
 
+def game_folder(a):
+    """The dump, or with --atualizacao a view of the base game with the update's eboot.bin, sce_module and sce_sys
+    (links in out/jogo; nothing is copied or changed)."""
+    if not a.atualizacao:
+        return a.dump
+    view = ROOT / 'out/jogo'
+    shutil.rmtree(view, ignore_errors=True)
+    view.mkdir(parents=True)
+    for e in a.dump.iterdir():
+        (view / e.name).symlink_to(e)
+    for name in ('eboot.bin', 'sce_module', 'sce_sys'):
+        if (a.atualizacao / name).exists():
+            (view / name).unlink(missing_ok=True)
+            (view / name).symlink_to(a.atualizacao / name)
+    return view
+
+
 def step_imagem(a, ref):
+    game = game_folder(a)
     for need in ('eboot.bin', 'sce_module/libc.prx', 'sce_module/libSceFios2.prx', 'sce_sys/param.sfo'):
-        if not (a.dump / need).exists():
+        if not (game / need).exists():
             sys.exit(f'a dump nao tem {need}: aponte para a pasta do jogo (com eboot.bin, sce_module, sce_sys, EXEC)')
-    sfo = param_sfo(a.dump / 'sce_sys/param.sfo')
-    print(f'    dump: {sfo.get("TITLE_ID")} versao {sfo.get("APP_VER")}')
+    sfo = param_sfo(game / 'sce_sys/param.sfo')
+    print(f'    dump: {sfo.get("TITLE_ID")} versao {sfo.get("APP_VER")}' + (' (base + atualizacao)' if a.atualizacao else ''))
     if (sfo.get('TITLE_ID'), sfo.get('APP_VER')) != (TITLE, APP_VER):
         print(f'    AVISO: testado so com {TITLE} {APP_VER} (a dump com a atualizacao aplicada)')
-    py('prepare', a.dump, '--out', ROOT / 'out')
-    py('link_modules', a.dump, '--out', ROOT / 'out', show=1)
+    py('prepare', game, '--out', ROOT / 'out')
+    py('link_modules', game, '--out', ROOT / 'out', show=1)
     check('eboot_elf', sha256(ROOT / 'out/eboot.elf'), ref)
     check('boot_linked', sha256(ROOT / 'out/boot-linked.bin'), ref)
 
@@ -143,26 +163,64 @@ def step_pacote(a, ref):
     shutil.copy2(ROOT / 'out/boot-linked.bin', sd)
     if a.receitas:
         shutil.copy2(a.receitas, sd / 'recipes-hash2-aes.bin')
-    (out / 'LEIA-ME.txt').write_text(f"""OlympusPort - pacote gerado da sua dump ({time.strftime('%Y-%m-%d %H:%M')})
-
-1. Copie a pasta "switch" daqui para a raiz do cartao SD.
-2. Copie a sua dump ({TITLE}, atualizacao {APP_VER}: a pasta com eboot.bin, sce_module, sce_sys e EXEC)
-   para sdmc:/switch/gow3/game/{TITLE}/
-3. No Sphaira, crie um forwarder de sdmc:/switch/gow3/gow3_switch.nro (espaco de enderecos de 39 bits,
-   4 nucleos) e abra o jogo sempre por ele.
-4. Shaders: na primeira abertura, [Y] pre-compila o cache do jogo inteiro no console (~45 min); precisa de
-   sdmc:/switch/gow3/recipes-hash2-aes.bin, do GOW3rehooked (https://github.com/cuesta4/GOW3rehooked,
-   GPL v2 ou posterior){' (ja incluido)' if a.receitas else ''}. Sem ele, os shaders compilam enquanto voce joga.
-
-No jogo, + e - juntos abrem o menu de opcoes. Nao distribua este pacote: ele vem da sua copia do jogo.
-""")
+    for name, text in readme_texts(a.receitas is not None).items():
+        (out / name).write_text(text)
     size = sum(p.stat().st_size for p in out.rglob('*') if p.is_file())
     print(f'    {out.relative_to(ROOT)}: {size / 1e6:.0f} MB')
+
+
+def readme_texts(recipes):
+    """LEIA-ME.txt, README.txt and LEAME.txt for the package (Portuguese, English, Spanish)."""
+    when = time.strftime('%Y-%m-%d %H:%M')
+    inc = {'pt': ' (ja incluido)', 'en': ' (already included)', 'es': ' (ya incluido)'} if recipes else {}
+    return {
+        'LEIA-ME.txt': f"""OlympusPort - pacote gerado da sua dump ({when})
+
+1. Copie a pasta "switch" daqui para a raiz do cartao SD.
+2. Copie a sua dump ({TITLE}, atualizacao {APP_VER}: a pasta com eboot.bin, sce_module, sce_sys e EXEC) para
+   sdmc:/switch/gow3/game/{TITLE}/  (base e atualizacao separadas: copie a base e depois a atualizacao por cima).
+3. No Sphaira, crie um forwarder de sdmc:/switch/gow3/gow3_switch.nro (espaco de enderecos de 39 bits, 4 nucleos)
+   e abra o jogo sempre por ele.
+4. Shaders: na primeira abertura, [Y] pre-compila o cache do jogo inteiro no console (~45 min). Precisa de
+   sdmc:/switch/gow3/recipes-hash2-aes.bin, do GOW3rehooked (https://github.com/cuesta4/GOW3rehooked, GPL v2 ou
+   posterior){inc.get('pt', '')}. Sem ele, os shaders compilam enquanto voce joga.
+
+No jogo, + e - juntos abrem o menu de opcoes. Nao distribua este pacote: ele vem da sua copia do jogo.
+""",
+        'README.txt': f"""OlympusPort - package built from your dump ({when})
+
+1. Copy the "switch" folder from here to the root of the SD card.
+2. Copy your dump ({TITLE}, update {APP_VER}: the folder with eboot.bin, sce_module, sce_sys and EXEC) to
+   sdmc:/switch/gow3/game/{TITLE}/  (base game and update apart: copy the base, then the update over it).
+3. In Sphaira, create a forwarder of sdmc:/switch/gow3/gow3_switch.nro (39-bit address space, 4 cores) and always
+   start the game from it.
+4. Shaders: on the first start, [Y] pre-compiles the whole game's shader cache on the console (~45 min). It needs
+   sdmc:/switch/gow3/recipes-hash2-aes.bin, from GOW3rehooked (https://github.com/cuesta4/GOW3rehooked, GPL v2 or
+   later){inc.get('en', '')}. Without it, shaders compile while you play.
+
+In game, + and - together open the options menu. Do not share this package: it comes from your copy of the game.
+""",
+        'LEAME.txt': f"""OlympusPort - paquete generado desde tu dump ({when})
+
+1. Copia la carpeta "switch" de aqui a la raiz de la tarjeta SD.
+2. Copia tu dump ({TITLE}, actualizacion {APP_VER}: la carpeta con eboot.bin, sce_module, sce_sys y EXEC) a
+   sdmc:/switch/gow3/game/{TITLE}/  (juego base y actualizacion separados: copia la base y luego la actualizacion
+   encima).
+3. En Sphaira, crea un forwarder de sdmc:/switch/gow3/gow3_switch.nro (espacio de direcciones de 39 bits, 4
+   nucleos) y abre el juego siempre desde el.
+4. Shaders: en el primer inicio, [Y] precompila la cache de shaders de todo el juego en la consola (~45 min).
+   Necesita sdmc:/switch/gow3/recipes-hash2-aes.bin, de GOW3rehooked (https://github.com/cuesta4/GOW3rehooked, GPL
+   v2 o posterior){inc.get('es', '')}. Sin el, los shaders se compilan mientras juegas.
+
+En el juego, + y - juntos abren el menu de opciones. No compartas este paquete: viene de tu copia del juego.
+""",
+    }
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('dump', type=Path, nargs='?')
+    ap.add_argument('--atualizacao', type=Path)
     ap.add_argument('--de', choices=STEPS, default=STEPS[0])
     ap.add_argument('--ate', choices=STEPS, default=STEPS[-1])
     ap.add_argument('--jobs', type=int, default=os.cpu_count())
@@ -182,6 +240,8 @@ def main():
         ap.error('a etapa imagem precisa da pasta da dump')
     if a.receitas and not a.receitas.is_file():
         ap.error(f'{a.receitas} nao existe')
+    if a.atualizacao and not (a.atualizacao / 'sce_sys/param.sfo').is_file():
+        ap.error(f'{a.atualizacao}: nao parece a pasta de uma atualizacao (falta sce_sys/param.sfo)')
     (ROOT / 'out').mkdir(exist_ok=True)
     LOG.write_text('')
     if a.limpo:

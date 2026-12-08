@@ -1,0 +1,9 @@
+# Text files with LF (the build runs them in a Linux container, also from a Windows checkout). Files already
+# committed with CRLF (vendored code) stay as they are. The Windows launcher is stored with CRLF as is, so a
+# "Download ZIP" gets it right too.
+* text=auto eol=lf
+*.bat -text
+*.jpg binary
+*.png binary
+*.npdm binary
+*.bin binary

@@ -1,113 +1,164 @@
 # OlympusPort
 
+**English** · [Português (Brasil)](README.pt-BR.md) · [Español](README.es.md)
+
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/U7K62C1YBT)
-[![GitHub Sponsors](https://img.shields.io/badge/GitHub_Sponsors-apoie-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/KaueSantosOFC)
+[![GitHub Sponsors](https://img.shields.io/badge/GitHub_Sponsors-support-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/KaueSantosOFC)
 
-**God of War III Remastered** (PS4) recompilado estaticamente para o **Nintendo Switch**.
+**God of War III Remastered** (PS4) statically recompiled for the **Nintendo Switch**.
 
-*English summary: a static recompilation of God of War III Remastered (PS4) to the Nintendo Switch. The game's
-x86-64 code is translated to C and compiled for AArch64, a native runtime replaces the PS4 system libraries, and the
-GPU command stream and GCN shaders are translated to [deko3d](https://github.com/devkitPro/deko3d). No game files are
-included: everything is generated from your own dump. The documentation is in Portuguese.*
+The game's x86-64 code is translated to C and compiled for the Switch's ARM CPU, a native runtime replaces the PS4
+system libraries, and the game's GPU commands and shaders are translated to the Switch's GPU
+([deko3d](https://github.com/devkitPro/deko3d)). It is not an emulator: the game runs as a native Switch program.
 
-> **Nenhum arquivo do jogo está incluído**, nem nada derivado dele (código traduzido, imagem do executável, caches de
-> shader). Tudo é gerado a partir da **sua** dump do PS4 (CUSA01623, atualização 01.02).
-> Este projeto não tem relação com a Sony Interactive Entertainment nem com o Santa Monica Studio.
-> God of War é marca da Sony Interactive Entertainment.
+> **No game files are included**, nor anything derived from them (translated code, executable image, shader caches).
+> Everything is generated on your computer from **your own** PS4 dump (CUSA01623, update 01.02).
+> This project is not affiliated with Sony Interactive Entertainment or Santa Monica Studio.
+> God of War is a trademark of Sony Interactive Entertainment.
 
-## Como funciona
+## Status
 
-- **CPU:** `tools/x64recomp` traduz o `eboot.bin` (ligado aos módulos que vêm com o jogo por
-  `scripts/link_modules.py`) para C, função por função, em `switch/source/game/`. Depois, passadas sobre o código
-  gerado o deixam rápido no ARM: registradores x86 viram variáveis locais (`promote_regs.py`), chamadas seguem a
-  convenção System V (`abi_calls.py`, `live_calls.py`), embaralhamentos de vetores viram uma instrução NEON
-  (`shuffles.py`, `pshufb_tbl.py`), folhas pequenas são inlinadas (`inline_leaves.py`). Patches e ganchos do jogo
-  (`game_patches.py`, `game_hooks.py`) são reaplicados a cada geração.
-- **Sistema:** `switch/source` substitui as bibliotecas do PS4: threads do jogo em corrotinas sobre os núcleos do
-  console, memória sob demanda (`lazy_mem.c`), arquivos, controle, áudio (ATRAC9 com
-  [LibAtrac9](https://github.com/Thealexbarney/LibAtrac9)), vídeo (FFmpeg) e saves.
-- **GPU:** `hle_gnm.c` interpreta os comandos PM4 do jogo; `switch/gpulib` traduz os shaders GCN com o recompilador
-  do [shadPS4](https://github.com/shadps4-emu/shadPS4) (GCN → SPIR-V), o
-  [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) (SPIR-V → GLSL) e o
-  [UAM](https://github.com/devkitPro/uam) (GLSL → código do Maxwell), e desenha com o deko3d.
-- **Shaders pré-carregados:** `tools/aot` gera o cache de shaders do jogo inteiro antes de jogar, no PC ou no próprio
-  console ([Y] na tela inicial).
+Playable, still in development. Known issues:
 
-## O que você precisa
+- Without the pre-compiled shader cache, effects stutter the first time they appear (see [Shaders](#shaders)).
+- Heavy scenes (many effects, the view of Hades) drop to about 20 FPS; most of the game holds 30.
+- The camera of the Poseidon fight sometimes drifts; the Brightness option has no effect yet.
+- Music sometimes overlaps at the end of a fight; occasional audio pops.
 
-- Um Switch com firmware customizado (Atmosphère) e o [Sphaira](https://github.com/ITotalJustice/sphaira) para criar
-  o forwarder (espaço de endereços de 39 bits e 4 núcleos).
-- A sua dump de God of War III Remastered: CUSA01623, atualização 01.02 (a pasta com `eboot.bin`, `sce_module`,
-  `sce_sys` e `EXEC`).
-- Um PC com Linux e [Podman](https://podman.io) (ou Docker). Todo o build roda num contêiner
-  (`tools/container/Containerfile`: o `devkitpro/devkita64` com as ferramentas do UAM e o `iced-x86`), então não é
-  preciso instalar o devkitPro nem pacotes de Python. Cerca de 6 GB livres e uns 10 minutos na primeira vez.
+The full list (in Portuguese) is in [docs/switch/PENDENCIAS_2026-12-03.md](docs/switch/PENDENCIAS_2026-12-03.md).
 
-## Gerar e instalar
+## What you need
 
-```sh
-git clone https://github.com/KaueSantosOFC/OlympusPort.git
-cd OlympusPort
-./gerar.sh /caminho/da/sua/dump/CUSA01623
+- A Switch with custom firmware ([Atmosphère](https://github.com/Atmosphere-NX/Atmosphere)) and
+  [Sphaira](https://github.com/ITotalJustice/sphaira), to create the forwarder.
+- Your dump of God of War III Remastered: **CUSA01623, update 01.02**, decrypted (see [The dump](#the-dump)).
+- A PC with Windows, Linux or macOS, and:
+  - [Python 3](https://www.python.org/downloads/) (on Windows, tick "Add python.exe to PATH" in the installer);
+  - [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [Podman](https://podman.io) (on Linux, the
+    `podman` or `docker` package).
+  - About 8 GB free for the build, plus room for the game on the SD card (about 48 GB).
+
+Everything else (devkitPro, the compilers, Python packages) comes inside the build container, which is set up on the
+first run.
+
+## The dump
+
+The generator expects the game folder as a PS4 dump tool extracts it:
+
+```
+CUSA01623/
+├── eboot.bin        the executable, decrypted
+├── sce_module/      libc.prx, libSceFios2.prx
+├── sce_sys/         param.sfo (title CUSA01623, version 01.02)
+├── EXEC/            WAD, CINEMATICS, SOUNDS... (the game data)
+└── ENGLISH/  FRENCH/  PORTUGUESE/  SPANISH/
 ```
 
-O `gerar.sh` faz tudo, em ordem (`scripts/pacote.py --help` explica cada etapa):
+- **The update applied** (one folder at version 01.02) or **the base game and the update in folders apart**: both work.
+  An update folder next to the game (for example `CUSA01623-app` and `CUSA01623-patch`) is found by itself.
+- **`.pkg` files** must be extracted first. **An encrypted `eboot.bin`** is refused: the dump must be decrypted.
+- The generator reads the folder and says what it found (title, version, update, `eboot.bin`, number of WAD files)
+  before building anything. Only CUSA01623 was tested on the Switch.
 
-1. **imagem:** `scripts/prepare.py` e `scripts/link_modules.py` ligam o executável aos módulos que vêm com o jogo
+## Building the package
+
+### With the window (Windows, Linux, macOS)
+
+1. Download this repository (**Code → Download ZIP**, then extract it; or `git clone`).
+2. Start Docker Desktop (or Podman Desktop).
+3. Open the generator:
+   - **Windows:** double-click `gerar.bat`.
+   - **Linux / macOS:** `./gerar.sh` (or `python3 gerar.py`). On Linux the window needs tkinter:
+     `sudo dnf install python3-tkinter` (Fedora) or `sudo apt install python3-tk` (Debian, Ubuntu).
+4. Choose your dump folder. The check panel shows what was found; fix anything marked ✗.
+5. Optionally choose GOW3rehooked's `recipes-hash2-aes.bin` (see [Shaders](#shaders)).
+6. Click **Build package**. The first time takes 10 to 20 minutes (the build image is downloaded and set up); later
+   builds take about 5 minutes. The package ends up in `out/pacote`.
+
+### From the command line
+
+```sh
+./gerar.sh /path/to/CUSA01623                    # Linux / macOS
+gerar.bat C:\dumps\CUSA01623                     # Windows
+./gerar.sh /path/to/CUSA01623 --atualizacao /path/to/CUSA01623-patch   # update in a folder apart
+./gerar.sh --de nro                              # rebuild only the NRO and the package
+```
+
+`python3 gerar.py --help` and `./gerar.sh --help` list every option. Steps, in order (`scripts/pacote.py`; their
+names for `--de`/`--ate` are `imagem`, `codigo`, `uam`, `gpulib`, `nro`, `pacote`):
+
+1. **image:** `scripts/prepare.py` and `scripts/link_modules.py` link the executable with the modules the game ships
    (`out/boot-linked.bin`).
-2. **codigo:** `scripts/recompile_all.py` traduz o jogo para C em `switch/source/game/` e as passadas o otimizam, na
-   ordem em que foram feitas: `direct_calls`, `game_hooks`, `frame_stages`, `abi_calls`, `live_calls`, `shuffles`,
-   `spin_local`, `inline_leaves`, `pshufb_tbl`.
-3. **uam**, **gpulib** e **nro:** o compilador de shaders do console, a biblioteca de tradução de shaders e o NRO.
-4. **pacote:** `out/pacote/`, o que vai para o cartão SD, com um `LEIA-ME.txt`.
+2. **code:** `scripts/recompile_all.py` translates the game to C in `switch/source/game/`, then the passes optimize it:
+   `direct_calls`, `game_hooks`, `frame_stages`, `abi_calls`, `live_calls`, `shuffles`, `spin_local`, `inline_leaves`,
+   `pshufb_tbl`.
+3. **UAM**, **gpulib** and **NRO:** the console's shader compiler, the shader translation library and the NRO.
+4. **package:** `out/pacote`, what goes on the SD card, with README.txt.
 
-A dump e o código gerado são conferidos com o build testado (`scripts/referencia.json`): com a mesma dump, o código
-sai idêntico ao que foi testado. Depois de mudar só o runtime, `./gerar.sh --de nro` refaz o NRO e o pacote.
+The dump and the generated code are checked against the tested build (`scripts/referencia.json`): with the same dump
+the code comes out identical to the one that was tested. On Windows and macOS the build runs inside a container
+volume (a folder shared with the container is slow there) and only the package is copied back.
 
-No console:
+## Installing on the Switch
 
-1. Copie a pasta `switch` de `out/pacote/` para a raiz do cartão SD, e a sua dump para
-   `sdmc:/switch/gow3/game/CUSA01623/`.
-2. No Sphaira, crie o forwarder de `sdmc:/switch/gow3/gow3_switch.nro` (39 bits, 4 núcleos) e abra sempre por ele.
-3. Shaders: [Y] na tela inicial pré-compila o cache do jogo inteiro (cerca de 45 minutos). Ele usa as receitas do
-   [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked) (`recipes-hash2-aes.bin`, GPL v2 ou posterior): baixe de
-   lá e passe com `./gerar.sh <dump> --receitas <arquivo>`, ou copie para `sdmc:/switch/gow3/`. Sem o cache, os
-   shaders compilam enquanto você joga.
+1. Copy the `switch` folder from `out/pacote` to the root of the SD card.
+2. Copy your dump to `sdmc:/switch/gow3/game/CUSA01623/` (base and update apart: copy the base, then the update over
+   it).
+3. In Sphaira, create a forwarder of `sdmc:/switch/gow3/gow3_switch.nro` with the **39-bit address space** and
+   **4 CPU cores**, and always start the game from it.
 
-O pacote vem da sua cópia do jogo: não o distribua.
+In game, **+** and **−** together open the options menu (resolution, FPS, clocks, overlay, cutscenes, diagnostics).
 
-No jogo, **+** e **−** juntos abrem o menu de opções (resolução, FPS, clocks, overlay, cutscenes, diagnóstico).
+### Shaders
 
-## Estrutura
+On the first start, **[Y]** on the start screen pre-compiles the whole game's shader cache on the console (about
+45 minutes). It uses the recipes of [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked)
+(`recipes-hash2-aes.bin`, GPL v2 or later): download the file from there and choose it in the window (or
+`--receitas <file>`), or copy it to `sdmc:/switch/gow3/`. Without the cache, shaders compile while you play.
 
-| Pasta | Conteúdo |
+**Do not share the package:** it is made from your copy of the game.
+
+## Troubleshooting
+
+| Message | What to do |
 |---|---|
-| `switch/source` | Runtime do Switch: HLE das bibliotecas do PS4, threads, memória, GNM, áudio, menus |
-| `switch/gpulib` | Tradução de shaders e renderizador deko3d |
-| `switch/uam` | Interface do UAM dentro do NRO |
-| `src/` | Partes do runtime do port de PC usadas no Switch (Ajm, conteúdo, MP3, saves, serviços, vídeo) |
-| `gpu/` | shadPS4 vendorizado (recompilador de shaders e definições da GPU) e os seus externos |
-| `tools/x64recomp` | Recompilador estático x86-64 → C |
-| `scripts/` | Preparação da dump, geração do código e passadas sobre ele |
-| `tools/aot`, `tools/recipes` | Pré-carregamento de shaders (PC e console) |
-| `tools/` | Ferramentas de teste e medição no console (sys-botbase), perfis, benchmarks |
-| `third_party/` | Dependências vendorizadas (algumas com mudanças nossas, marcadas no código) |
-| `docs/switch` | Diário de desenvolvimento, plano e pendências |
+| Docker / Podman did not answer | Open Docker Desktop or Podman Desktop and wait for it to start. |
+| `.pkg` files / no game found | Extract the game and choose the folder with `eboot.bin`. |
+| `eboot.bin` is encrypted | The dump must be decrypted (eboot and modules in plain form). |
+| The update is missing | Apply the 01.02 update, or choose its folder in "Update". |
+| A step failed | The full log is in `out/gerar.log`. Open an issue with it (it holds no game data). |
 
-As ferramentas que falam com o console usam o [sys-botbase](https://github.com/masagrator/sys-botbase) e leem o IP de
-`SWBOT_IP` ou de `tools/console_ip.txt` (arquivo local, fora do git).
+## Repository layout
 
-## Apoie o projeto
+| Folder | Contents |
+|---|---|
+| `gerar.py`, `gerar.sh`, `gerar.bat` | The generator (window and command line) |
+| `scripts/` | Dump preparation, code generation and its passes, `pacote.py` (the build steps) |
+| `tools/x64recomp` | The static x86-64 → C recompiler |
+| `switch/source` | The Switch runtime: PS4 libraries, threads, memory, GPU commands, audio, menus |
+| `switch/gpulib` | Shader translation and the deko3d renderer |
+| `src/` | Parts of the PC port's runtime used on the Switch |
+| `gpu/` | Vendored shadPS4 (shader recompiler and GPU definitions) |
+| `tools/aot`, `tools/recipes` | Shader pre-loading (PC and console) |
+| `tools/` | Console test and measurement tools ([sys-botbase](https://github.com/masagrator/sys-botbase)), profiles |
+| `third_party/` | Vendored dependencies |
+| `docs/switch` | Development diary, plan and open issues (Portuguese) |
 
-Se o port te ajudou e quiser apoiar o desenvolvimento: [Ko-fi](https://ko-fi.com/U7K62C1YBT) ou
+The tools that talk to the console read its IP from `SWBOT_IP` or from `tools/console_ip.txt` (a local file, kept out
+of git). If you change a pass, test the build and record the new reference with `./gerar.sh --gravar-referencia`.
+
+## Support the project
+
+If the port helped you and you want to support its development: [Ko-fi](https://ko-fi.com/U7K62C1YBT) or
 [GitHub Sponsors](https://github.com/sponsors/KaueSantosOFC).
 
-## Créditos e licença
+## Credits and license
 
-Este projeto nasceu do port de PC de God of War III Remastered de Felipe Prado
-([SpartanPort](https://github.com/FelipePrado0/SpartanPort)), que vem do
-[bloodborne_pc](https://github.com/deadinside28/bloodborne_pc) de deadinside28 e do port para Windows do
-[Supermedo](https://github.com/Supermedo/bloodborne_pc). A lista completa de créditos e das licenças de terceiros
-está em [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+This project grew out of Felipe Prado's PC port of God of War III Remastered
+([SpartanPort](https://github.com/FelipePrado0/SpartanPort)), which comes from deadinside28's
+[bloodborne_pc](https://github.com/deadinside28/bloodborne_pc) and [Supermedo](https://github.com/Supermedo/bloodborne_pc)'s
+Windows port. Shader variant catalog, recipes and several game fixes come from cuesta4's
+[GOW3rehooked](https://github.com/cuesta4/GOW3rehooked). The full list of credits and third-party licenses is in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-GNU GPL v2 ou posterior ([LICENSE](LICENSE)). Os componentes de terceiros mantêm as suas licenças.
+GNU GPL v2 or later ([LICENSE](LICENSE)). Third-party components keep their own licenses.

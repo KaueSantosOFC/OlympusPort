@@ -4972,3 +4972,20 @@ sessao compara.
   senao quem chama nao sincroniza o que eles leem; frame_stages antes do inline_leaves). Resultado: .text do NRO
   identico ao A296; codigo igual em Python 3.11 (conteiner) e 3.14 (host). scripts/referencia.json guarda os hashes
   da dump testada, do boot-linked.bin e do codigo gerado; o gerar.sh avisa quando diferem. ~3 min com o build ja feito.
+
+## 2026-12-08 — rosto do Kratos no menu (relato do usuario: "ao iniciar um novo jogo o rosto fica bugado")
+
+- Reproduzido no console (sys-botbase, rajadas de 96-144 prints em ~35 s na tela de dificuldade; scripts e folhas em
+  out/capturas/2026-12-08_kratos: bissec.py instala um NRO com md5 e abre ate a dificuldade, rajada.py manda live_cmd e
+  tira a rajada, folha.sh recorta os rostos). Em quadros soltos (~2-5 de 144) partes do rosto ficam brancas com bordas
+  de poligono (brilhos em triangulos soltos), quase sempre do lado da tatuagem, quando a cabeca gira para a camera; num
+  quadro a metade inteira da tatuagem saiu branca com contorno escuro.
+- NAO veio das atualizacoes recentes: igual no A260 (01/12), A279b (antes do gancho hdrslots do A280) e A295. Nao muda
+  com: hdrslots 0, specmask 0, lightcull 0, throttle 1, dof 0, fpscap 30, dk_no_aot (cache AOT fora), nem com tudo junto
+  (tstable 1, vcache 0, vskip 0, vstable 1, ubodedup 0, sumpf 0, luzrapida 0, specmask 0, varcheck 1, twin 0).
+  gow3_nx.ini do usuario: DoF e bloom ligados, fps_cap 0 (menu a 60).
+- Bissecao segura: do A252b ao A295 o hash do tradutor e o mesmo (0x18da39f9f9fa9080; hashscan.py acha o movz/movk da
+  constante no NRO: A296 da 0xa0dd0c9fb73dd4c5, A252 nenhum dos dois); o A279b leu o cache AOT (81222 programas) e o
+  tcache_r2 e novo a cada sessao (dk_tcache_fresh). dk_no_aot ficou "0" no SD.
+- Proximo: capture N com trace num lote que pegue o quadro (os dumps so por MTP) e comparar o draw do rosto com um
+  quadro bom: programa, texturas, V#/constantes. Ainda sem bissecao antes do A252b (outro hash: menu sem AOT).
