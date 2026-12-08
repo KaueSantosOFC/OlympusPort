@@ -4989,3 +4989,30 @@ sessao compara.
   tcache_r2 e novo a cada sessao (dk_tcache_fresh). dk_no_aot ficou "0" no SD.
 - Proximo: capture N com trace num lote que pegue o quadro (os dumps so por MTP) e comparar o draw do rosto com um
   quadro bom: programa, texturas, V#/constantes. Ainda sem bissecao antes do A252b (outro hash: menu sem AOT).
+
+## 2026-12-08 — A297: brilho, orbes do menu de upgrade e lente de Hera (portados do GOW3rehooked, GPL-2.0-or-later)
+
+- Brilho (GOW3rehooked 49b77cf): a opcao Exibicao > Brilho chama sceVideoOutAdjustColor (HLE 214) com o gamma, que era
+  ignorado. Agora vai para gow3_dk_set_gamma, e a apresentacao, com gamma != 1, troca o blit por um triangulo de tela
+  cheia (PresentWithGamma em gow3_render_dk.cpp: pow(cor, gamma) num UBO, view UNORM do alvo, 2 descritores proprios
+  por slot; estado reposto depois como no inicio do quadro). sceVideoOutColorSettingsSetGamma (HLE 213) guarda o
+  gamma nas configuracoes. live_cmd "gamma F" e "presentshader 0|1" (forca o passe com gamma 1). Primeiro build saiu
+  de cabeca para baixo (o clip space do deko3d tem y para cima): corrigido no A297b.
+  Console: com gamma 1 o passe e o blit dao a mesma imagem (luminancia media 21,41 x 21,43); o slider do jogo vai de
+  0,94 a 1,10 em passos de 0,02 (padrao 1,02 no save do usuario), monotonico, rampa cinza da tela de calibracao
+  medida a cada passo (primeira celula 16 -> 13 com 4 cliques a esquerda, 16 -> 20 com 4 a direita). 60 FPS no menu.
+- Orbes (4426c2e): o menu Fortalecer (PandoraMenu do R_UI.WAD) despeja orbes no estado DumpOrbs a cada evento 0x64,
+  que o jogo manda uma vez por quadro. Gancho em 0x15598d (BroadcastScriptEvent -> f_0x154150) chama
+  gow3_powerup_dispatch (x64ctx.c), que repete o despacho pelo relogio enquanto esse script despeja (mesmas checagens
+  do GOW3rehooked: tipo 0x138, topo da pilha 0x4e4, bytecode do handler no blob). A transferencia acelera a cada tique:
+  segurando 1,5 s na Cabeca de Helios (2500) o original passou ~560 orbes, 120/s (o valor do GOW3rehooked) completou o
+  item inteiro, 60/s ~ o original (2265 x 2336 faltando aos 1,08 s). Padrao 60, o do PS4 a 60 FPS: igual ao jogo no
+  menu a 60 e estavel se o menu cair. live_cmd "orbs 0|60|120". Saves do console com backup e conferidos por md5 antes
+  e depois (nada foi salvo).
+- Lente do jardim de Hera (d968dd5): f_0x196b50 dimensiona as copias de tela com trunc(tamanho * extensao * rcpps), que
+  cai logo abaixo do inteiro (1023,9999): a ultima linha nao era copiada e a refracao amostrava preto. Os dois cvttss2si
+  (0x196caf, 0x196d22) viram arredondamento (ganchos do game_hooks.py). Sem teste visual: nenhum save no jardim.
+- StepFrame/camera POS400 (45eeda3) fica para depois: depende de como o "Frame step" do game_patches e o A269 tratam
+  o passo do quadro.
+- scripts/referencia.json regravado (codigo bb935c3a...). Builds: out/builds/A297c_brilho_orbes60_hera_20a847fa (o
+  hash do tradutor e o do A296, 0xa0dd0c9fb73dd4c5: o cache AOT antigo e ignorado uma vez e refeito).

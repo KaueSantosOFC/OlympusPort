@@ -140,6 +140,75 @@ void gow3_hdr_slots(uint64_t context) {
     if (g_gow3_hdr_slots)
         for (int s = 0; s < 16; s++) *(volatile uint32_t*)(uintptr_t)(context + 0x434 + s * 16) &= 0xfff87fffu;
 }
+/* A297 (GOW3rehooked 4426c2e, GPL-2.0-or-later): the Power Up menu (R_UI.WAD's PandoraMenu) moves the orbs into an
+ * upgrade in its DumpOrbs state on script event 0x64, which the game broadcasts once per frame: the transfer ran at the
+ * frame rate (half as fast at 30). BroadcastScriptEvent's dispatch (f_0x154150, DispatchScriptEvent(script rdi,
+ * event rsi), RVA 0x15598d) comes here (scripts/game_hooks.py): while that script is in DumpOrbs the event is
+ * dispatched g_gow3_orb_rate times a second of the system clock, the fraction kept, at most a second's worth after a
+ * stall. As in GOW3rehooked, only for that script (type 0x138 at +0x58), its state stack's top in DumpOrbs (0x4e4) and
+ * the handler's bytecode where it is expected in the script blob; anything else is the one call as before. The rate is
+ * 60, the PS4's at its 60 fps: GOW3rehooked's 120 makes the transfer, which speeds up with every tick, finish a 2500-orb
+ * upgrade in ~1.6 s where 60 has moved ~560 orbs (A297 on the console, menu at 60 fps). live_cmd "orbs 0|60|120" */
+volatile int g_gow3_orb_rate = 60;
+void f_0x154150(X64Ctx *ctx);
+static bool gow3_dumping_orbs(const uint8_t *script) {
+    const uint8_t depth = script[0xb0];
+    return depth < 16 && ((const uint32_t *)(script + 0x70))[depth] == 0x4e4;
+}
+void gow3_powerup_dispatch(X64Ctx *ctx) {
+    static const uint8_t tick_code[] = {0x03, 0xe0, 0x56, 0x0b, 0xe0, 0x26, 0x0b, 0x00, 0x94};
+    static const uint32_t code_base = 0x1de4, handler = 0x1de4 + 0x44ce;
+    static uint64_t previous_ns, remainder, engaged;
+    static const uint8_t *owner;
+    const uint8_t *script = (const uint8_t *)(uintptr_t)ctx->rdi;
+    const uint16_t *event = (const uint16_t *)(uintptr_t)ctx->rsi;
+    const int rate = g_gow3_orb_rate;
+    if (rate <= 0 || !script || !event || *event != 0x64 || *(const uint32_t *)(script + 0x58) != 0x138) {
+        X64_CALL_DIRECT(ctx, 0x154150ULL, f_0x154150);
+        return;
+    }
+    const uint8_t *blob = *(const uint8_t *const *)(script + 0x50);
+    if (!gow3_dumping_orbs(script) || !blob || *(const uint32_t *)(blob + 8) < handler + sizeof(tick_code) ||
+        *(const uint32_t *)(blob + 0xc) != code_base - 4 || memcmp(blob + handler, tick_code, sizeof(tick_code))) {
+        previous_ns = 0;
+        X64_CALL_DIRECT(ctx, 0x154150ULL, f_0x154150);
+        return;
+    }
+    const uint64_t now = armTicksToNs(armGetSystemTick());
+    uint64_t ticks = 1;
+    if (owner == script && previous_ns) {
+        uint64_t elapsed = now - previous_ns;
+        if (elapsed > 1000000000ULL) elapsed = 1000000000ULL;
+        const uint64_t scaled = remainder + elapsed * (uint64_t)rate;
+        ticks = scaled / 1000000000ULL;
+        remainder = scaled % 1000000000ULL;
+    } else {
+        remainder = 0;
+    }
+    owner = script;
+    previous_ns = now;
+    if (!engaged++ && g_gow3_log_file)
+        fprintf(g_gow3_log_file, "[ORBES] transferencia do menu de upgrade a %d por segundo (relogio, nao o quadro)\n", rate);
+    if (!ticks) {
+        ctx->rsp += 8; /* no dispatch this frame: as if the call returned at once */
+        return;
+    }
+    /* every dispatch after the first as its own call: the return address pushed again, the arguments restored */
+    const uint64_t rdi = ctx->rdi, rsi = ctx->rsi, ret = *(const uint64_t *)(uintptr_t)ctx->rsp;
+    for (uint64_t i = 0; i < ticks; i++) {
+        if (i) {
+            ctx->rsp -= 8;
+            *(uint64_t *)(uintptr_t)ctx->rsp = ret;
+            ctx->rdi = rdi;
+            ctx->rsi = rsi;
+        }
+        X64_CALL_DIRECT(ctx, 0x154150ULL, f_0x154150);
+        if (!gow3_dumping_orbs(script)) {
+            previous_ns = 0;
+            break;
+        }
+    }
+}
 /* rsqrtps/rcpps as estimate + Newton step (x64simd.h); live_cmd "rcpfast 0|1" */
 volatile int g_x86_recip_fast = 1;
 uint64_t g_lattice_fills, g_lattice_kept;
@@ -2456,10 +2525,22 @@ static __attribute__((noinline)) void x64_dispatch_slow(X64Ctx *ctx, uint64_t ta
             }
             ret_val = 0;
         } else if (import_idx == 213) {
-            /* DYhhWbJSeRg#libSceVideoOut: sceVideoOutColorSettingsSetGamma */
-            ret_val = 0;
+            /* DYhhWbJSeRg#libSceVideoOut: sceVideoOutColorSettingsSetGamma(settings, gamma): the three channels' gamma
+             * (A297: it wrote nothing, and sceVideoOutAdjustColor below read what the game left there) */
+            const float gamma = ctx->vec[0].f32[0];
+            if (ctx->rdi && gamma >= 0.1f && gamma <= 2.0f) {
+                float *settings = (float *)(uintptr_t)ctx->rdi;
+                settings[0] = settings[1] = settings[2] = gamma;
+                ret_val = 0;
+            } else {
+                ret_val = 0x80290001; /* SCE_VIDEO_OUT_ERROR_INVALID_VALUE */
+            }
         } else if (import_idx == 214) {
-            /* pv9CI5VC+R0#libSceVideoOut: sceVideoOutAdjustColor */
+            /* pv9CI5VC+R0#libSceVideoOut: sceVideoOutAdjustColor(handle, settings). The game's brightness option (0 to
+             * 100) sends gamma 1.2 to 0.8 and draws nothing for it itself (GOW3rehooked 49b77cf): the presentation
+             * applies it (A297, gow3_render_dk.cpp PresentWithGamma) */
+            extern void gow3_dk_set_gamma(float gamma);
+            if (ctx->rsi) gow3_dk_set_gamma(((const float *)(uintptr_t)ctx->rsi)[0]);
             ret_val = 0;
         } else if (import_idx == 170) {
             /* rPo6tV8D9bM#libSceSystemService: sceSystemServiceGetStatus(status) */

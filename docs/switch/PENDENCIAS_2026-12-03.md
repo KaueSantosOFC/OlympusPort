@@ -36,8 +36,8 @@ Regra do lançamento: nada derivado do jogo é distribuído. O repo leva código
 6. **Picos de compilação** (12–20 fps durante as rajadas, com o núcleo 3 a 90%). O contrato deve tirar a maior parte;
    o que sobrar precisa de prioridade para o que está na tela e de limite de CPU.
 7. **GPU 33 ms na luta** (plano A, VS do laço de luzes, já aprovado).
-8. **Opção de Brilho sem efeito**: `sceVideoOutAdjustColor` é vazio. Portar o gamma na apresentação do GOW3rehooked
-   (49b77cf).
+8. **Opção de Brilho sem efeito** — FEITO (A297): o gamma de `sceVideoOutAdjustColor` vai para um passe na
+   apresentação, como no GOW3rehooked (49b77cf); testado no console.
 
 ## Médio
 

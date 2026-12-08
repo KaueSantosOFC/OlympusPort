@@ -8991,6 +8991,102 @@ void DrawChoiceOverlay(const DkImageView& fb) {
     DrawPanelOverlay(fb, g_settings_panel, ui_settings_panel_lock, ui_settings_panel_unlock);
 }
 
+/* A297: the game's brightness option (GOW3rehooked 49b77cf). Its 0 to 100 sends a VideoOut gamma of 1.2 to 0.8
+ * through sceVideoOutAdjustColor (x64ctx.c) and the game draws nothing for it itself. The presentation raises the
+ * encoded output to that power: a full-screen pass in place of the 2D engine's blit (which has no such step), only
+ * when the gamma is not 1 (50, the default) or with live_cmd "presentshader 1" (the A/B against the blit at 1).
+ * The target is read through a UNORM view, as the blit copies its encoded values. */
+std::atomic<float> g_present_gamma{1.f};
+bool g_present_shader_forced = false;
+DkShader g_present_vs{}, g_present_ps{};
+int g_present_state = 0;        /* 0 not built, 1 ready, -1 failed */
+uint32_t g_present_desc[2] = {}; /* an image descriptor per frame slot: a slot comes back once the GPU left it */
+float g_present_logged = 1.f;
+
+bool PresentWithGamma(const Target& t, DkImageFormat as, uint32_t sw, uint32_t sh, const DkImageView& fb, float gamma) {
+    DkImageFormat raw = as != DkImageFormat_None ? as : t.format;
+    if (raw == DkImageFormat_RGBA8_Unorm_sRGB) raw = DkImageFormat_RGBA8_Unorm;
+    if (raw == DkImageFormat_BGRA8_Unorm_sRGB) raw = DkImageFormat_BGRA8_Unorm;
+    const DkImageView src = TargetView(t, raw);
+    /* clip space y up (+1 at the top of the window): uv's 0 row, the target's first, at the top */
+    if (g_present_state == 0) {
+        std::vector<uint8_t> vs, ps;
+        std::string error;
+        int from_disk = 0;
+        const std::string vsrc = "#version 430\nlayout(location = 0) out vec2 uv;\n"
+                                 "void main() {\n"
+                                 "    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
+                                 "    uv = p;\n"
+                                 "    gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);\n"
+                                 "}\n";
+        const std::string psrc = "#version 430\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 color;\n"
+                                 "layout(binding = 0) uniform sampler2D game;\n"
+                                 "layout(std140, binding = 0) uniform Present { vec4 p; };\n"
+                                 "void main() { color = vec4(pow(max(texture(game, uv * p.zw).rgb, vec3(0.0)), vec3(p.x)), 1.0); }\n";
+        const bool ok = BuildModule(StageVs, vsrc, vs, error, from_disk) && LoadShader(g_present_vs, vs) &&
+                        BuildModule(StagePs, psrc, ps, error, from_disk) && LoadShader(g_present_ps, ps);
+        if (ok)
+            for (auto& d : g_present_desc) d = AddImageDescriptor(src);
+        g_present_state = ok && g_present_desc[0] && g_present_desc[1] ? 1 : -1;
+        Log(std::string("[deko3d] apresentacao com gamma (brilho): ") + (g_present_state > 0 ? "pronta" : "falhou: " + error));
+    }
+    if (g_present_state < 0) return false;
+    const uint32_t desc = g_present_desc[g_slot & 1];
+    dkImageDescriptorInitialize(&g_image_desc[desc], &src, false, false);
+    if (g_dk_debug) g_image_shadow[desc] = g_image_desc[desc];
+    const float block[4] = {gamma, 0.f, float(sw) / float(t.width), float(sh) / float(t.height)};
+    const DkGpuAddr ubo = Upload(block, sizeof(block), DK_UNIFORM_BUF_ALIGNMENT, UpBuffers);
+    if (!ubo) return false;
+    if (g_code_dirty) {
+        dkCmdBufBarrier(g_cmd, DkBarrier_Full, DkInvalidateFlags_Shader | DkInvalidateFlags_L2Cache);
+        g_code_dirty = false;
+    }
+    dkCmdBufBarrier(g_cmd, DkBarrier_None, DkInvalidateFlags_Descriptors);
+    const DkImageView* views[1] = {&fb};
+    dkCmdBufBindRenderTargets(g_cmd, views, 1, nullptr);
+    const DkViewport vp{0.f, 0.f, float(g_window_w), float(g_window_h), 0.f, 1.f};
+    dkCmdBufSetViewports(g_cmd, 0, &vp, 1);
+    const DkViewportSwizzle swz{DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ, DkSwizzle_PositiveW};
+    dkCmdBufSetViewportSwizzles(g_cmd, 0, &swz, 1);
+    const DkScissor scissor{0, 0, uint32_t(g_window_w), uint32_t(g_window_h)};
+    dkCmdBufSetScissors(g_cmd, 0, &scissor, 1);
+    DkRasterizerState rs;
+    dkRasterizerStateDefaults(&rs);
+    rs.cullMode = DkFace_None;
+    dkCmdBufBindRasterizerState(g_cmd, &rs);
+    DkColorState cs;
+    dkColorStateDefaults(&cs);
+    dkCmdBufBindColorState(g_cmd, &cs);
+    DkColorWriteState cw;
+    dkColorWriteStateDefaults(&cw);
+    dkCmdBufBindColorWriteState(g_cmd, &cw);
+    DkDepthStencilState ds;
+    dkDepthStencilStateDefaults(&ds);
+    ds.depthTestEnable = false;
+    ds.depthWriteEnable = false;
+    dkCmdBufBindDepthStencilState(g_cmd, &ds);
+    dkCmdBufBindVtxAttribState(g_cmd, nullptr, 0);
+    dkCmdBufBindVtxBufferState(g_cmd, nullptr, 0);
+    const DkShader* shaders[2] = {&g_present_vs, &g_present_ps};
+    dkCmdBufBindShaders(g_cmd, DkStageFlag_GraphicsMask, shaders, 2);
+    dkCmdBufBindUniformBuffer(g_cmd, DkStage_Fragment, 0, ubo, (sizeof(block) + 255) & ~255u);
+    const DkResHandle tex = dkMakeTextureHandle(desc, g_default_sampler);
+    dkCmdBufBindTextures(g_cmd, DkStage_Fragment, 0, &tex, 1);
+    dkCmdBufDraw(g_cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+    /* the overlays blit onto it next (2D engine); the game's next draw binds its own shaders, targets and blocks */
+    dkCmdBufBarrier(g_cmd, DkBarrier_Fragments, 0);
+    g_bound_shader_count = 0;
+    g_bound = BoundTargets{};
+    g_bind_epoch++;
+    if (gamma != g_present_logged) {
+        char b[96];
+        std::snprintf(b, sizeof(b), "[deko3d] brilho: gamma %.3f na apresentacao", gamma);
+        Log(b);
+        g_present_logged = gamma;
+    }
+    return true;
+}
+
 } // namespace
 
 namespace {
@@ -9373,6 +9469,12 @@ extern "C" void gow3_dk_set_occlusion(int mode) {
     g_occl_mode = mode < 0 ? 0 : mode > 2 ? 2 : mode;
 }
 
+/* A297: sceVideoOutAdjustColor's gamma (the brightness option), any thread; live_cmd "gamma X" / "presentshader 0|1" */
+extern "C" void gow3_dk_set_gamma(float gamma) {
+    if (gamma >= 0.1f && gamma <= 2.f) g_present_gamma.store(gamma, std::memory_order_relaxed);
+}
+extern "C" void gow3_dk_set_present_shader(int on) { g_present_shader_forced = on != 0; }
+
 extern "C" void gow3_dk_set_far_cut(float t) {
     g_far_cut = t;
     g_bounds_state = -1;
@@ -9539,7 +9641,9 @@ extern "C" int gow3_dk_present(uint64_t address, uint32_t width, uint32_t height
          * 199-200; one row less removed most of it) */
         const uint32_t sh = std::min<uint32_t>(t.height, (t.width * 9 + 8) / 16) - 3;
         const DkImageRect sr{0, 0, 0, sw, sh, 1}, dr{0, 0, 0, uint32_t(g_window_w), uint32_t(g_window_h), 1};
-        dkCmdBufBlitImage(g_cmd, &src, &sr, &fb, &dr, DkBlitFlag_FilterLinear, 0);
+        const float gamma = g_present_gamma.load(std::memory_order_relaxed);
+        if (!((gamma != 1.f || g_present_shader_forced) && PresentWithGamma(t, as, sw, sh, fb, gamma)))
+            dkCmdBufBlitImage(g_cmd, &src, &sr, &fb, &dr, DkBlitFlag_FilterLinear, 0);
         g_stats.presents_found++;
         found = 1;
     } else {

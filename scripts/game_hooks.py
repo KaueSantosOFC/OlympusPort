@@ -16,6 +16,45 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "switch", 
 
 HOOKS = [
     {
+        # A297 (GOW3rehooked d968dd5): the screen grabs of FUN_01196b50 size their copy as trunc(size * extent *
+        # rcpps(size)), which lands just below the integer (1919.9999 at 1920, 1023.9999 at 1024): the last row was never
+        # copied and the Hera garden's refraction lens sampled it as black. Rounded to nearest instead (cvtss2si, the
+        # MXCSR's round-to-even, in place of cvttss2si), at both sizes.
+        "name": "lente do jardim de Hera: largura da captura arredondada (0x196caf)",
+        "label": "L_0x196caf:",
+        "old": "L_0x196caf:\n    R_rbx = (uint64_t)(uint32_t)(xv_cvt_f2i32(XV_f32(V0)[0], 1));",
+        "new": "L_0x196caf:\n    /* gow3 hook (scripts/game_hooks.py): rounded, not truncated (GOW3rehooked d968dd5) */\n"
+               "    R_rbx = (uint64_t)(uint32_t)(xv_cvt_f2i32(XV_f32(V0)[0], 0));",
+        "decl": "",
+    },
+    {
+        "name": "lente do jardim de Hera: altura da captura arredondada (0x196d22)",
+        "label": "L_0x196d22:",
+        "old": "L_0x196d22:\n    R_rax = (uint64_t)(uint32_t)(xv_cvt_f2i32(XV_f32(V2)[0], 1));",
+        "new": "L_0x196d22:\n    /* gow3 hook (scripts/game_hooks.py): rounded, not truncated (GOW3rehooked d968dd5) */\n"
+               "    R_rax = (uint64_t)(uint32_t)(xv_cvt_f2i32(XV_f32(V2)[0], 0));",
+        "decl": "",
+    },
+    {
+        # A297 (GOW3rehooked 4426c2e): the Power Up menu (R_UI.WAD's PandoraMenu) moves orbs into an upgrade in DumpOrbs
+        # on script event 0x64, broadcast once per game frame: the transfer ran at the frame rate. The dispatch of
+        # BroadcastScriptEvent (f_0x154150, DispatchScriptEvent(script rdi, event rsi)) goes through
+        # gow3_powerup_dispatch, which repeats it at a set rate (60 a second, the PS4's) while that script dumps orbs
+        # (x64ctx.c). Before live_calls: the call keeps every register synced around it.
+        "name": "orbes do menu de upgrade pelo relogio (0x15598d)",
+        "label": "L_0x15598d:",
+        "old": "L_0x15598d:\n    R_rsp -= 8; *(uint64_t*)R_rsp = IMG + 0x155992ULL;\n"
+               "    ({ ctx->r12 = R_r12; ctx->r13 = R_r13; ctx->r14 = R_r14; ctx->r15 = R_r15; ctx->rax = R_rax; ctx->rbp = R_rbp; "
+               "ctx->rbx = R_rbx; ctx->rcx = R_rcx; ctx->rdi = R_rdi; ctx->rsi = R_rsi; ctx->rsp = R_rsp; "
+               "X64_CALL_DIRECT(ctx, 0x154150ULL, f_0x154150);",
+        "new": "L_0x15598d:\n    R_rsp -= 8; *(uint64_t*)R_rsp = IMG + 0x155992ULL;\n"
+               "    /* gow3 hook (scripts/game_hooks.py): the orb transfer on the clock (GOW3rehooked 4426c2e) */\n"
+               "    ({ ctx->r12 = R_r12; ctx->r13 = R_r13; ctx->r14 = R_r14; ctx->r15 = R_r15; ctx->rax = R_rax; ctx->rbp = R_rbp; "
+               "ctx->rbx = R_rbx; ctx->rcx = R_rcx; ctx->rdi = R_rdi; ctx->rsi = R_rsi; ctx->rsp = R_rsp; "
+               "gow3_powerup_dispatch(ctx);",
+        "decl": "struct X64Ctx; void gow3_powerup_dispatch(struct X64Ctx *ctx); /* x64ctx.c */",
+    },
+    {
         # A280 (2026-12-07): the HDR luminance passes (f_0x1642d0, HDRLuminance.fx, programs 6-10) set vertex slots 0
         # and 2 of the context and switch techniques with mask 0xffffff9f, which skips the clearing of the other slots (bit
         # 0x40 of f_0x1aae70); the inline-vertex draw f_0x1a4b50 sums every enabled slot into the stride. After a mesh draw

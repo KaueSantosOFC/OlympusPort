@@ -523,6 +523,11 @@ void gpu_remote_command(const char *line) {
         if (s_dk) gow3_dk_set_flush_draws(v);
     } else if (sscanf(line, "farcut %f", &f) == 1) {
         if (s_dk) gow3_dk_set_far_cut(f);
+    } else if (sscanf(line, "gamma %f", &f) == 1) {
+        /* A297: the presentation's gamma as the brightness option sets it (0.8 to 1.2; 1: none) */
+        if (s_dk) gow3_dk_set_gamma(f);
+    } else if (sscanf(line, "presentshader %d", &v) == 1) {
+        if (s_dk) gow3_dk_set_present_shader(v);
     } else if (sscanf(line, "rpmalloc %d", &v) == 1) {
         /* A283: the renderer's threads on rpmalloc (1) or newlib (0) from their next malloc (precomp/alloc_wrap.cpp) */
         extern volatile int g_rp_threads;
@@ -579,6 +584,10 @@ void gpu_remote_command(const char *line) {
         extern volatile int g_gow3_hdr_slots; /* x64ctx.c (A280) */
         g_gow3_hdr_slots = v != 0;
         if (g_gow3_log_file) fprintf(g_gow3_log_file, "[CMD] hdrslots %d (slots de vertice limpos antes da luminancia HDR)\n", v);
+    } else if (sscanf(line, "orbs %d", &v) == 1) {
+        extern volatile int g_gow3_orb_rate; /* x64ctx.c (A297): 0 off, else ticks a second (1 = on, at 60) */
+        g_gow3_orb_rate = v == 1 ? 60 : v < 0 ? 0 : v > 480 ? 480 : v;
+        if (g_gow3_log_file) fprintf(g_gow3_log_file, "[CMD] orbs %d (orbes do menu de upgrade: %d por segundo do relogio)\n", v, g_gow3_orb_rate);
     } else if (!strncmp(line, "pin ", 4)) {
         char name[32] = {0};
         int host = -1;

@@ -28,6 +28,9 @@ void gow3_dk_set_ab(int mode);
 void gow3_dk_set_end_barrier(int on);
 void gow3_dk_set_flush_draws(int draws);
 void gow3_dk_set_far_cut(float t);
+/* A297: VideoOut gamma (sceVideoOutAdjustColor, the brightness option) applied at presentation; 1: none */
+void gow3_dk_set_gamma(float gamma);
+void gow3_dk_set_present_shader(int on);
 void gow3_dk_set_top_cut(float f, int mode);
 void gow3_dk_set_occlusion(int mode);
 void gow3_dk_set_spec_memo(int on);

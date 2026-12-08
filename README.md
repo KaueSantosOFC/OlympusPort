@@ -22,7 +22,7 @@ Playable, still in development. Known issues:
 
 - Without the pre-compiled shader cache, effects stutter the first time they appear (see [Shaders](#shaders)).
 - Heavy scenes (many effects, the view of Hades) drop to about 20 FPS; most of the game holds 30.
-- The camera of the Poseidon fight sometimes drifts; the Brightness option has no effect yet.
+- The camera of the Poseidon fight sometimes drifts.
 - Music sometimes overlaps at the end of a fight; occasional audio pops.
 
 The full list (in Portuguese) is in [docs/switch/PENDENCIAS_2026-12-03.md](docs/switch/PENDENCIAS_2026-12-03.md).

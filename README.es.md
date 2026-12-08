@@ -22,7 +22,7 @@ Jugable, todavía en desarrollo. Problemas conocidos:
 
 - Sin la caché de shaders precompilada, los efectos tironean la primera vez que aparecen (ver [Shaders](#shaders)).
 - Las escenas pesadas (muchos efectos, la vista de Hades) bajan a unos 20 FPS; la mayor parte del juego mantiene 30.
-- La cámara de la pelea con Poseidón a veces se aleja; la opción de Brillo todavía no tiene efecto.
+- La cámara de la pelea con Poseidón a veces se aleja.
 - La música a veces se superpone al final de una pelea; chasquidos de audio ocasionales.
 
 La lista completa (en portugués) está en [docs/switch/PENDENCIAS_2026-12-03.md](docs/switch/PENDENCIAS_2026-12-03.md).
