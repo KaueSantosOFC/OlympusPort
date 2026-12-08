@@ -68,6 +68,10 @@ volatile int g_gow3_videos_opened = 0;
 volatile uint64_t g_gow3_video_pictures = 0;
 void gow3dk_set_render_enable(DkCmdBuf, DkGpuAddr, uint32_t) {}
 void gow3dk_tiled_cache_flush(DkCmdBuf) {}
+/* the renderer's threads on rpmalloc in the game (A283, switch/source/precomp/alloc_wrap.cpp): the PC tools use the
+ * system's malloc */
+void gow3_rp_thread_use(void) {}
+void gow3_rp_threads_set(int) {}
 } // extern "C"
 
 /* gow3_dk_sys.h on the host */

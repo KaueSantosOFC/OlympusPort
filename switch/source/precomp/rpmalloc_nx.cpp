@@ -240,7 +240,13 @@ static FORCEINLINE void*   atomic_load_ptr(atomicptr_t* src) { return std::atomi
 static FORCEINLINE void    atomic_store_ptr(atomicptr_t* dst, void* val) { std::atomic_store_explicit(dst, val, std::memory_order_relaxed); }
 static FORCEINLINE void    atomic_store_ptr_release(atomicptr_t* dst, void* val) { std::atomic_store_explicit(dst, val, std::memory_order_release); }
 static FORCEINLINE void*   atomic_exchange_ptr_acquire(atomicptr_t* dst, void* val) { return std::atomic_exchange_explicit(dst, val, std::memory_order_acquire); }
-static FORCEINLINE int     atomic_cas_ptr(atomicptr_t* dst, void* val, void* ref) { return std::atomic_compare_exchange_weak_explicit(dst, &ref, val, std::memory_order_relaxed, std::memory_order_relaxed); }
+/* gow3 (A301, 2026-12-08): release on success (was relaxed, as upstream). Its one use publishes a span to its owner heap's
+ * deferred list (_rpmalloc_deallocate_defer_free_span: span->free_list written, then this CAS), read with an acquire
+ * exchange in _rpmalloc_heap_cache_adopt_deferred. Relaxed, the Cortex-A57 could make the span visible before its
+ * free_list: the owner then took a stale free_list (a block inside the span) for the next span. The [Y] crashed so
+ * in _rpmalloc_heap_cache_insert (span_count of a block, an index far out of the cache) and in _free_r under
+ * rpmalloc_thread_finalize (a block "unmapped"). x86 never reorders stores with stores: the PC tools never saw it */
+static FORCEINLINE int     atomic_cas_ptr(atomicptr_t* dst, void* val, void* ref) { return std::atomic_compare_exchange_weak_explicit(dst, &ref, val, std::memory_order_release, std::memory_order_relaxed); }
 
 #if defined(_MSC_VER) && !defined(__clang__)
 
@@ -747,8 +753,13 @@ get_thread_id(void) {
 #  elif defined(__arm__)
 	__asm__ volatile ("mrc p15, 0, %0, c13, c0, 3" : "=r" (tid));
 #  elif defined(__aarch64__)
-#    if defined(__MACH__)
+#    if defined(__MACH__) || defined(__SWITCH__)
 	// tpidr_el0 likely unused, always return 0 on iOS
+	/* gow3 (A303, 2026-12-08): on the Switch too: nothing writes tpidr_el0 (libnx and devkitA64's TLS use tpidrro_el0,
+	 * the thread's TLS area, one per thread), so every thread had id 0: the same owner for every heap (a free from
+	 * another thread went straight into the owner's lists instead of the deferred list) and every thread was the
+	 * "main thread" (the heap orphan list was pushed without _memory_global_lock: two threads ending together broke
+	 * it, and two new threads could adopt the same heap). The [Y] crashes in the span cache */
 	__asm__ volatile ("mrs %0, tpidrro_el0" : "=r" (tid));
 #    else
 	__asm__ volatile ("mrs %0, tpidr_el0" : "=r" (tid));

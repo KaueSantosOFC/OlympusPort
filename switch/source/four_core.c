@@ -24,6 +24,7 @@ extern char **__system_argv;
 
 static uint64_t s_mask = 0x7;
 static int s_use_core3 = 0;
+static int s_forwarder = 0; /* A302: started by Sphaira's forwarder of this NRO */
 static char s_status[256] = "nao iniciado";
 
 static uint32_t read32(const unsigned char *p) {
@@ -98,7 +99,8 @@ void four_core_init(void) {
     s_use_core3 = (s_mask & 8) && !off;
     u64 program = 0;
     svcGetInfo(&program, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
-    if (sphaira_forwarder_of_this_nro(program)) ensure_npdm(program);
+    s_forwarder = sphaira_forwarder_of_this_nro(program);
+    if (s_forwarder) ensure_npdm(program);
     else
         snprintf(s_status, sizeof(s_status), "programa %016llX nao e um forwarder desta NRO (takeover ou outro lancador): sem NPDM",
                  (unsigned long long)program);
@@ -109,3 +111,5 @@ uint64_t four_core_mask(void) { return s_mask; }
 int four_core_background(int core) { return s_use_core3 ? 3 : core; }
 
 const char *four_core_status(void) { return s_status; }
+
+int four_core_is_forwarder(void) { return s_forwarder; }

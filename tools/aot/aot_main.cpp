@@ -2480,7 +2480,12 @@ int ConsolePreload(const std::string& wads, const std::string& recipes, const st
         starts[size_t(i)] = {&fn, i};
         pthread_attr_t attr;
         pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, 4u << 20); /* SPIRV-Cross and Mesa recurse deeply (the GPU thread has 4 MB too) */
+        size_t stack = 4u << 20; /* SPIRV-Cross and Mesa recurse deeply (the GPU thread has 4 MB too) */
+#ifdef GOW3_AOT_HOST
+        /* the PC test under AddressSanitizer (its frames are larger: 108 levels of emit_block_chain overflowed 4 MB) */
+        if (const char* mb = getenv("AOT_STACK_MB")) stack = size_t(std::max(1, atoi(mb))) << 20;
+#endif
+        pthread_attr_setstacksize(&attr, stack);
         pthread_create(&pool[size_t(i)], &attr, [](void* p) -> void* {
             auto* st = static_cast<Start*>(p);
             (*st->fn)(st->core);

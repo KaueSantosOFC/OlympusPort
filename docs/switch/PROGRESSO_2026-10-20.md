@@ -5077,3 +5077,38 @@ sessao compara.
   crash.txt (provavelmente o [Y] do usuario) e _free_r <- rpmalloc_thread_finalize <- gow3_rp_thread_done no fim de
   uma thread do ConsolePreload. Os dois = cabecalho de span corrompido (uso depois do free ou estouro). A300b rodou
   4 min sem crash. O [+] pelo sys-botbase nao cancelou o [Y] (o pad do menu nao viu).
+- A300b enviada (ef6de49).
+- A301 (e163a2a0): rpmalloc_nx.cpp atomic_cas_ptr com release no sucesso (era relaxed, como o upstream). O unico uso
+  publica um span na lista deferred do heap dono (_rpmalloc_deallocate_defer_free_span: span->free_list gravado e
+  depois o CAS); o dono le com exchange acquire (_rpmalloc_heap_cache_adopt_deferred). Relaxed, o A57 pode mostrar o
+  span antes do free_list: o dono toma um bloco de dentro do span pelo proximo span = os dois crashes (span_count de
+  bloco -> indice fora do cache; "unmap" de bloco -> _free_r). x86 nao reordena gravacoes: as ferramentas do PC nunca
+  viram. Assembly: 3 stxr viraram stlxr nos frees inline. A primeira abertura do A301 caiu com "o software foi
+  fechado" ANTES de abrir o log (sem crash.txt nem relatorio do Atmosphere); a seguinte chegou ao erro de layout.
+- A302 (d9dbd4ea): A301 + reabertura automatica no erro de layout: aberto pelo forwarder do Sphaira desta NRO
+  (four_core_is_forwarder) e como Application, espera 2 s ([+] sai) e chama appletRestartProgram (processo novo,
+  sorteio novo; o reload do SwitchWakerHD). Takeover: aviso manual como antes. sdmc:/switch/gow3/relayout_count para
+  depois de 5 seguidas e zera num layout bom.
+- Videos bonus (dump do PC): 18 BSF + XVAG + TXT em EXEC/CINEMATICS e EXEC/SOUNDS/STREAMS_PS4/CINEMATICS = 16,37 GB
+  dos 48 GB (todos os .BSF: 21,2 GB).
+- A302 no console: o erro de layout saiu na 2a abertura; "Reabrindo sozinho em 2 s" e o launcher voltou sem ninguem
+  mexer. A tela "O software foi fechado porque ocorreu um erro" das aberturas de teste era o killGame do sys-botbase
+  (o sistema mostra isso quando o processo e encerrado de fora), nao um crash: o gow3.log terminava no launcher.
+- A302b: o launcher mostrava "CPU 1224MHz | GPU 768MHz | EMC 1600MHz" fixo no texto; agora aplica e mostra os clocks
+  da aba Clock (precompile_clock) e diz "Atalho na tela inicial" quando aberto pelo forwarder.
+- O A301 nao bastou: o [Y] do A302 caiu de novo no bloco ~80 (8 min), no mesmo lugar (_rpmalloc_heap_cache_insert por
+  _rpmalloc_heap_cache_adopt_deferred).
+- A303 (24ffcc5d), a causa: get_thread_id() do rpmalloc le tpidr_el0 no aarch64, e no Switch ninguem grava esse
+  registrador (o libnx e o TLS do devkitA64 usam tpidrro_el0; objdump: nenhum msr tpidr_el0 no NRO). Todas as threads
+  tinham id 0: o mesmo dono para todo heap (o free de outra thread ia direto para as listas do dono, sem o deferred,
+  em paralelo com o dono) e toda thread era a "principal" (_rpmalloc_heap_release empilhava o heap orfao sem
+  _memory_global_lock: duas threads saindo juntas quebravam a lista, e duas novas podiam adotar o mesmo heap). Agora
+  tpidrro_el0 no Switch (como no iOS). O mesmo alocador roda nas threads do renderizador no jogo (A283).
+  Resultado: [Y] inteiro sem crash, do bloco 80 ao 199 e a instalacao (o cache novo entrou, os antigos viraram .antigo).
+- ASan no PC (tools/aot/build.sh com AOT_DEFS=-fsanitize=address, `gow3_aot paralelo`, 3 threads): 79789 programas
+  sem erro de memoria. Dois estouros de pilha antes disso eram so o ASan (108 niveis de emit_block_chain num shader
+  aninhado: no Switch sao 5 KB por nivel, ~0,6 MB dos 4 MB da thread); AOT_STACK_MB aumenta a pilha so no PC
+  (o build do PC tambem define __SWITCH__: a guarda e GOW3_AOT_HOST). host_stubs.cpp ganhou gow3_rp_thread_use/
+  gow3_rp_threads_set (A283), que faltavam para ligar a ferramenta do PC.
+- O console entrou em repouso no meio do [Y] (uma hora sem apertar nada); o [Y] esperou e seguiu ao acordar.
+  A305 (b3092bfc): appletSetAutoSleepDisabled(true) durante o [Y] e de volta no fim.

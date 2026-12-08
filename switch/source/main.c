@@ -429,6 +429,12 @@ static bool precompile_menu(const char *found_path, bool can_start) {
                  g_settings.cpu_mhz);
         precompile_say(cpu);
     }
+    /* A305: no sleep while it runs (an hour with no button pressed: the console slept at block 122 of 199 and the run
+     * waited for it, 2026-12-08); the screen may still dim. Back on at the end */
+    const Result sleep_rc = appletSetAutoSleepDisabled(true);
+    precompile_say(R_SUCCEEDED(sleep_rc) ? "o console nao entra em repouso ate o fim (deixe-o na tomada)"
+                                         : "aviso: nao deu para impedir o repouso; se o console dormir, a pre-compilacao espera");
+    if (g_gow3_log_file) { fprintf(g_gow3_log_file, "[PRECOMPILAR] repouso automatico desligado: 0x%x\n", sleep_rc); gow3_log_flush(); }
     s_pre_t0 = armGetSystemTick();
     const size_t heap_before = gow3_heap_free_mb();
     /* per-thread heaps while it runs (A210: newlib's malloc has one lock; precomp/alloc_wrap.cpp) */
@@ -437,6 +443,7 @@ static bool precompile_menu(const char *found_path, bool can_start) {
                                     PRECOMPILE_PROGRAMS, precompile_say, precompile_progress, precompile_keepalive);
     gow3_rp_enable(0);
     gow3_rp_thread_done(); /* this thread's cached memory back to the heap (A216) */
+    if (R_SUCCEEDED(sleep_rc)) appletSetAutoSleepDisabled(false);
     if (g_gow3_log_file) {
         fprintf(g_gow3_log_file, "[PRECOMPILAR] heap livre: %u MB antes, %u MB depois\n", (unsigned)heap_before,
                 (unsigned)gow3_heap_free_mb());
@@ -529,24 +536,64 @@ int main(int argc, char* argv[]) {
         if (log_f) fprintf(log_f, "[MEM] reservas grandes (pool da GPU, arena): %s\n",
                            flag ? "onde couberem primeiro (mem_stack_region)" : "sempre na regiao ASLR, como memoria de codigo");
     }
-    if (bad_layout) {
-        if (log_f) {
-            fprintf(log_f, "[MEM] layout sem lugar para o pool nem para a arena: o jogo nao inicia neste processo, feche e abra de novo\n");
-            fclose(log_f);
-            g_gow3_log_file = NULL;
+    /* A302: the bad layout comes from the kernel's draw for this process; only a new process draws again. Started by the
+     * HOME menu's forwarder, the program restarts itself (appletRestartProgram: the forwarder loads this NRO again in a
+     * new process; SwitchWakerHD's reload). Under a title takeover a restart would open that other game: closed by hand.
+     * sdmc:/switch/gow3/relayout_count stops it after 5 bad draws in a row (a layout that never fits) */
+    {
+        const char *count_path = "sdmc:/switch/gow3/relayout_count";
+        int tries = 0;
+        FILE *cf = fopen(count_path, "r");
+        if (cf) {
+            if (fscanf(cf, "%d", &tries) != 1) tries = 0;
+            fclose(cf);
         }
-        printf("\n\x1b[1;31m[ERRO]\x1b[0m O sistema posicionou a memoria deste processo de um jeito\n");
-        printf("em que o jogo nao cabe (acontece de vez em quando, ao acaso).\n\n");
-        printf("Feche o jogo pelo menu HOME e abra de novo.\n\n");
-        printf("Pressione [+] para sair.\n");
-        safe_console_update();
-        while (appletMainLoop()) {
-            nx_input_poll(&input);
-            if (input.buttons_down & HidNpadButton_Plus) break;
-            svcSleepThread(10000000ULL);
+        if (!bad_layout && tries) remove(count_path);
+        if (bad_layout) {
+            const bool can_restart = four_core_is_forwarder() && appletGetAppletType() == AppletType_Application && tries < 5;
+            if (log_f) {
+                fprintf(log_f, "[MEM] layout sem lugar para o pool nem para a arena: o jogo nao inicia neste processo%s (tentativa %d)\n",
+                        can_restart ? ", reabrindo sozinho" : ", feche e abra de novo", tries + 1);
+                fclose(log_f);
+                g_gow3_log_file = NULL;
+            }
+            printf("\n\x1b[1;31m[ERRO]\x1b[0m O sistema posicionou a memoria deste processo de um jeito\n");
+            printf("em que o jogo nao cabe (acontece de vez em quando, ao acaso).\n\n");
+            bool cancelled = false;
+            if (can_restart) {
+                printf("Reabrindo sozinho em 2 s ([+] para sair)...\n");
+                safe_console_update();
+                for (int i = 0; i < 200 && appletMainLoop(); i++) {
+                    nx_input_poll(&input);
+                    if (input.buttons_down & HidNpadButton_Plus) {
+                        cancelled = true;
+                        break;
+                    }
+                    svcSleepThread(10000000ULL);
+                }
+                if (!cancelled) {
+                    if ((cf = fopen(count_path, "w"))) {
+                        fprintf(cf, "%d\n", tries + 1);
+                        fclose(cf);
+                    }
+                    static const char arg[] = "gow3 relayout";
+                    const Result rc = appletRestartProgram(arg, sizeof arg); /* on success the system ends this process */
+                    printf("Nao reabriu (0x%x).\n", (unsigned)rc);
+                }
+            }
+            if (!cancelled) {
+                printf("Feche o jogo pelo menu HOME e abra de novo.\n\n");
+                printf("Pressione [+] para sair.\n");
+                safe_console_update();
+                while (appletMainLoop()) {
+                    nx_input_poll(&input);
+                    if (input.buttons_down & HidNpadButton_Plus) break;
+                    svcSleepThread(10000000ULL);
+                }
+            }
+            safe_console_exit();
+            return 0;
         }
-        safe_console_exit();
-        return 0;
     }
     lazy_mem_selftest();
 
@@ -617,8 +664,17 @@ int main(int argc, char* argv[]) {
     /* System Stats */
     printf("\x1b[1;36m[Hardware & Sistema]:\x1b[0m\n");
     printf("  Dispositivo:  Nintendo Switch Lite (Tegra X1 Maxwell)\n");
-    printf("  Clocks:       CPU 1224MHz | GPU 768MHz | EMC 1600MHz (Boost: Ativo)\n");
-    printf("  Modo:         %s\n", is_app ? "\x1b[1;32mTitle Takeover (Memoria Alta: ~3.28 GB)\x1b[0m" : "\x1b[1;31mApplet/Album (Limitado a ~450 MB!)\x1b[0m");
+    /* A302b: the clocks of the menu's Clock tab (gow3_nx.ini) from the launcher on (they were applied only by the game's
+     * watchdog, and this line was fixed text: "CPU 1224MHz", the system's rate, 2026-12-08) */
+    precompile_clock();
+    if (nx_clock_get_mhz(0))
+        printf("  Clocks:       CPU %dMHz | GPU %dMHz | EMC %dMHz (aba Clock do menu)\n", g_settings.cpu_mhz, g_settings.gpu_mhz,
+               g_settings.mem_mhz);
+    else
+        printf("  Clocks:       os do sistema (clock_off ou sem clkrst)\n");
+    printf("  Modo:         %s\n", !is_app ? "\x1b[1;31mApplet/Album (Limitado a ~450 MB!)\x1b[0m"
+                                    : four_core_is_forwarder() ? "\x1b[1;32mAtalho na tela inicial (Memoria Alta: ~3.28 GB)\x1b[0m"
+                                                               : "\x1b[1;32mTitle Takeover (Memoria Alta: ~3.28 GB)\x1b[0m");
     printf("  Memoria Proc: %llu MB livres / %llu MB alocados\n\n",
            (unsigned long long)((total_mem - used_mem) / (1024 * 1024)),
            (unsigned long long)(total_mem / (1024 * 1024)));
