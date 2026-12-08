@@ -1,0 +1,9 @@
+# The OlympusPort build image (gerar.sh builds it once): devkitA64 (libnx, deko3d and the portlibs the NRO links)
+# plus what UAM's build needs (meson, bison/flex, python mako, a host g++) and iced-x86 for the recompiler scripts.
+FROM docker.io/devkitpro/devkita64:latest
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends meson ninja-build bison flex python3-mako python3-venv g++ cmake pkg-config \
+ && rm -rf /var/lib/apt/lists/*
+# --system-site-packages: meson's generators run python3 and need the system's mako
+RUN python3 -m venv --system-site-packages /opt/py && /opt/py/bin/pip install --no-cache-dir iced-x86==1.21.0
+ENV PATH=/opt/py/bin:$PATH

@@ -39,24 +39,42 @@ included: everything is generated from your own dump. The documentation is in Po
   o forwarder (espaço de endereços de 39 bits e 4 núcleos).
 - A sua dump de God of War III Remastered: CUSA01623, atualização 01.02 (a pasta com `eboot.bin`, `sce_module`,
   `sce_sys` e `EXEC`).
-- Um PC com Linux, [Podman](https://podman.io) (o build roda no contêiner `devkitpro/devkita64`) e Python 3.
+- Um PC com Linux e [Podman](https://podman.io) (ou Docker). Todo o build roda num contêiner
+  (`tools/container/Containerfile`: o `devkitpro/devkita64` com as ferramentas do UAM e o `iced-x86`), então não é
+  preciso instalar o devkitPro nem pacotes de Python. Cerca de 6 GB livres e uns 10 minutos na primeira vez.
 
 ## Gerar e instalar
 
-> O script único que faz tudo a partir da dump está em construção. Até lá, os passos são estes (detalhes em
-> `docs/switch/`):
+```sh
+git clone https://github.com/KaueSantosOFC/OlympusPort.git
+cd OlympusPort
+./gerar.sh /caminho/da/sua/dump/CUSA01623
+```
 
-1. `scripts/prepare.py` e `scripts/link_modules.py`: a imagem do executável ligada aos módulos (`boot-linked.bin`).
-2. `scripts/recompile_all.py`: o código traduzido em `switch/source/game/`.
-3. Passadas, nesta ordem: `game_patches.py`, `promote_regs.py`, `abi_calls.py`, `live_calls.py`, `shuffles.py`,
-   `spin_local.py`, `inline_leaves.py`, `pshufb_tbl.py`, `game_hooks.py`.
-4. O UAM do console (`tools/uam_build/build_switch.py`), a biblioteca de shaders (`switch/gpulib`, CMake) e o NRO
-   (`make` em `switch/`), no contêiner do devkitPro.
-5. No cartão SD: `sdmc:/switch/gow3/gow3_switch.nro`, `boot-linked.bin` e a dump em
-   `sdmc:/switch/gow3/game/CUSA01623/`. No Sphaira, crie o forwarder do NRO e abra sempre por ele.
-6. Cache de shaders: [Y] na tela inicial (cerca de 45 minutos no console) ou `tools/aot` no PC. O [Y] usa também as
-   receitas do [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked) (`recipes-hash2-aes.bin`, GPL v2 ou
-   posterior), que você baixa de lá.
+O `gerar.sh` faz tudo, em ordem (`scripts/pacote.py --help` explica cada etapa):
+
+1. **imagem:** `scripts/prepare.py` e `scripts/link_modules.py` ligam o executável aos módulos que vêm com o jogo
+   (`out/boot-linked.bin`).
+2. **codigo:** `scripts/recompile_all.py` traduz o jogo para C em `switch/source/game/` e as passadas o otimizam, na
+   ordem em que foram feitas: `direct_calls`, `game_hooks`, `frame_stages`, `abi_calls`, `live_calls`, `shuffles`,
+   `spin_local`, `inline_leaves`, `pshufb_tbl`.
+3. **uam**, **gpulib** e **nro:** o compilador de shaders do console, a biblioteca de tradução de shaders e o NRO.
+4. **pacote:** `out/pacote/`, o que vai para o cartão SD, com um `LEIA-ME.txt`.
+
+A dump e o código gerado são conferidos com o build testado (`scripts/referencia.json`): com a mesma dump, o código
+sai idêntico ao que foi testado. Depois de mudar só o runtime, `./gerar.sh --de nro` refaz o NRO e o pacote.
+
+No console:
+
+1. Copie a pasta `switch` de `out/pacote/` para a raiz do cartão SD, e a sua dump para
+   `sdmc:/switch/gow3/game/CUSA01623/`.
+2. No Sphaira, crie o forwarder de `sdmc:/switch/gow3/gow3_switch.nro` (39 bits, 4 núcleos) e abra sempre por ele.
+3. Shaders: [Y] na tela inicial pré-compila o cache do jogo inteiro (cerca de 45 minutos). Ele usa as receitas do
+   [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked) (`recipes-hash2-aes.bin`, GPL v2 ou posterior): baixe de
+   lá e passe com `./gerar.sh <dump> --receitas <arquivo>`, ou copie para `sdmc:/switch/gow3/`. Sem o cache, os
+   shaders compilam enquanto você joga.
+
+O pacote vem da sua cópia do jogo: não o distribua.
 
 No jogo, **+** e **−** juntos abrem o menu de opções (resolução, FPS, clocks, overlay, cutscenes, diagnóstico).
 

@@ -4963,3 +4963,12 @@ sessao compara.
   common/ e core/, os shims que o Switch usa. Os cabecalhos do port de PC ali (imgui, tracy, sdl_window...) nao estao
   no repositorio OlympusPort, e um build a partir dele dava outro hash que a pasta completa. Novo hash
   0xa0dd0c9fb73dd4c5: os caches de shader anteriores sao refeitos uma vez ([Y] ou AOT).
+- gerar.sh + scripts/pacote.py: da dump ao pacote do SD num comando, num conteiner (tools/container/Containerfile:
+  devkitA64 + meson/bison/flex/mako + iced-x86). Etapas imagem, codigo, uam, gpulib, nro, pacote; --de/--ate.
+  A regeneracao do zero agora reproduz o codigo testado: o PLT0 (0x2e9c80) entra sempre no recompile_all (antes so
+  vinha da tabela anterior, e a falta dele deslocava a divisao de game_030..034), a vida infinita (A199, aplicada a mao)
+  virou gancho do game_hooks.py, e a ordem das passadas e a da historia: direct_calls, game_hooks, frame_stages,
+  abi_calls, live_calls, shuffles, spin_local, inline_leaves, pshufb_tbl (ganchos que leem o ctx antes do live_calls,
+  senao quem chama nao sincroniza o que eles leem; frame_stages antes do inline_leaves). Resultado: .text do NRO
+  identico ao A296; codigo igual em Python 3.11 (conteiner) e 3.14 (host). scripts/referencia.json guarda os hashes
+  da dump testada, do boot-linked.bin e do codigo gerado; o gerar.sh avisa quando diferem. ~3 min com o build ja feito.
