@@ -48,6 +48,20 @@ extern "C" void gow3_rp_thread_done(void);          /* switch/source/precomp/all
 #endif
 #include "gow3_aot.h"
 #include "contrato.h" /* A274: the configurations of the game's own data */
+#ifdef __linux__
+#include <sys/statvfs.h>
+#endif
+/* A300: free bytes of the SD card (main.c, fsFsGetFreeSpace); absent in the PC tools, which ask statvfs */
+extern "C" __attribute__((weak)) long long gow3_sd_free_bytes(void);
+static long long FreeBytesAt(const std::string& path) {
+    if (gow3_sd_free_bytes) return gow3_sd_free_bytes();
+#ifdef __linux__
+    struct statvfs v;
+    if (statvfs(path.c_str(), &v) == 0) return (long long)v.f_bavail * (long long)v.f_frsize;
+#endif
+    (void)path;
+    return -1;
+}
 namespace Shader {
 extern bool gow3_walker_tool_memory; /* xbyak_interp.cpp (A274): the SRT walker reads the tool's own memory */
 size_t gow3_walker_code_blocks();     /* xbyak_interp.cpp (A274c) */
@@ -2351,6 +2365,38 @@ int ConsolePreload(const std::string& wads, const std::string& recipes, const st
     }
     if (const char* t = std::getenv("AOT_THREADS")) threads = std::atoi(t); /* the PC test */
     threads = std::max(1, std::min(threads, 3));
+    /* A300: room on the card before the hour of work (2026-12-08: no check; a full card showed only as a failed write,
+     * at the end). Still to write: the blocks not done (their old files are written over) and the joined output (about
+     * the parts' size; at the install the cache in use is renamed to .antigo, not copied). Per program: the size of the
+     * blocks done, else 10 KB (A274b: 713 MB for 81222 programs; a block of 500 here 4.7 MB) */
+    if (!install.empty()) {
+        auto size_of = [](const std::string& p) -> u64 {
+            struct stat st;
+            return stat(p.c_str(), &st) == 0 ? u64(st.st_size) : 0;
+        };
+        u64 done_bytes = 0, stale_bytes = 0;
+        int done_programs = 0;
+        for (int k = 0; k < all_blocks; k++) {
+            u64 b = 0;
+            for (const char* n : {"tcache_aot.bin", "tcache_aot.idx", "dksh_pack.bin", "dksh_pack.idx"}) b += size_of(jobs[size_t(k)].part + "/" + n);
+            if (k < blocks && done_blocks[size_t(k)]) done_bytes += b, done_programs += std::min(Block, total - k * Block);
+            else stale_bytes += b;
+        }
+        const double per = done_programs >= 2000 ? double(done_bytes) / done_programs : 10240.0;
+        const u64 parts = u64(per * double(all_programs - programs_before));
+        const u64 need = (parts > stale_bytes ? parts - stale_bytes : 0) + u64(per * all_programs) + (64ull << 20);
+        const long long free_bytes = FreeBytesAt(out);
+        if (free_bytes >= 0) {
+            std::snprintf(msg, sizeof(msg), "      SD: %.0f MB livres, a pre-compilacao precisa de ~%.0f MB", free_bytes / 1048576.0, need / 1048576.0);
+            say(msg);
+            if (u64(free_bytes) < need) {
+                std::snprintf(msg, sizeof(msg), "espaco insuficiente no SD: libere ~%.0f MB e tente de novo (o que ja foi feito fica)",
+                              (need - u64(free_bytes)) / 1048576.0 + 1);
+                say(msg);
+                return 1;
+            }
+        }
+    }
 #ifdef GOW3_AOT_CONSOLE
     g_tool_log = OpenBig(work + "/saida.txt", "a");
 #endif

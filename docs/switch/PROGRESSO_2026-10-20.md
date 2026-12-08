@@ -5050,3 +5050,30 @@ sessao compara.
   console 0 sem bloco, 84 programas 0 falhas); versao do tcache com 0x800. sdmc:/switch/gow3/dk_vs_no_invariant
   desliga. Closes da abertura limpos com o declive do A281 (0.004), FPS igual (52-60 na cena).
 - O cache AOT continua para ser gerado de novo no PC (versao do tradutor e agora tambem a do tcache).
+
+## 2026-12-08 — [Y] acima de 60 min; A300 (CPU no clock do jogo durante o [Y])
+
+- A299 enviada ao GitHub (3c33b2c). Usuario: menu ok; [Y] passando de 60 min.
+- Lista do [Y] agora: 91070 programas (receitas + contrato A274 + proprios), 183 blocos de 500; ~0,04 s por programa
+  em 3 threads = ~1 h do zero. A299 mudou a versao do tcache: blocos feitos antes sao refeitos (checagem A220).
+- Os clocks so eram aplicados pelo watchdog do jogo (x64_watchdog_start, depois do menu): o [Y] rodava com a CPU no
+  clock do sistema (1020 MHz). A300 (6275a74a, so main.c, NAO instalada/medida): precompile_clock() chama
+  nx_clock_tick no inicio do [Y] e a cada 3 s nos callbacks de progresso; a tela/log mostram "CPU em N MHz".
+  Mesma versao de tcache da A299 (so o launcher muda): blocos feitos com uma servem para a outra.
+- Medicao A/B interrompida: a abertura pelo sys-botbase caiu no erro aleatorio de layout de memoria e o usuario
+  estava usando o console; automacao parada.
+- SD (2026-12-08): tcache_aot.bin 557 MB de versao antiga (ignorado), dksh_pack.bin 162 MB (cresce com modulos
+  compilados no jogo, so trocado pelo [Y]/cache do PC), precompilado/work 72 MB + partes (~4,7 MB por bloco, ficam
+  para retomar), rtdump/ 484 MB e glsl/ 4,5 MB (dumps de depuracao, podem ser apagados), nenhum .antigo.
+- A300b (16f79569, instalada): A300 + conferencia de espaco antes dos blocos (aot_main.cpp: blocos por fazer menos os
+  arquivos velhos deles + saida juntada, pelo tamanho real dos blocos feitos ou 10 KB/programa; main.c
+  gow3_sd_free_bytes = fsFsGetFreeSpace; sem espaco para com "libere ~N MB") e CPU em uso na linha de progresso.
+  Console: "SD: 7632 MB livres, a pre-compilacao precisa de ~1562 MB"; CPU 1785 MHz confirmada.
+- Medicao (blocos diferentes, o [Y] pula os feitos): A299 0,04 s/programa (blocos 53-55, 64-73 modulos novos cada);
+  A300b 0,04-0,05 s/programa (blocos 56-64, 65-153 modulos novos), ~50 min para os 66 mil restantes. O clock nao deu
+  ganho visivel: o gargalo nao e a frequencia da CPU (a investigar: SD, memoria, travas).
+- CRASH do [Y]: A299 caiu entre 60 e 90 s (bloco ~56) em gow3rp::_rpmalloc_heap_cache_insert (ramo de span grande,
+  span_count corrompido) <- _rpmalloc_heap_cache_adopt_deferred, alocando no SPIRV-Cross; o registro anterior do
+  crash.txt (provavelmente o [Y] do usuario) e _free_r <- rpmalloc_thread_finalize <- gow3_rp_thread_done no fim de
+  uma thread do ConsolePreload. Os dois = cabecalho de span corrompido (uso depois do free ou estouro). A300b rodou
+  4 min sem crash. O [+] pelo sys-botbase nao cancelou o [Y] (o pad do menu nao viu).

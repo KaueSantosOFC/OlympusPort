@@ -328,6 +328,24 @@ int gow3_precompilar(const char *wads, const char *recipes, const char *out, int
                      int (*keepalive)(const char *what, int done, int total)); /* tools/aot/aot_main.cpp (GOW3_AOT_CONSOLE) */
 static PadState s_pad_menu;
 static u64 s_pre_t0, s_pre_rate_t0;
+/* A300: the [Y] at the game's CPU rate (gow3_nx.ini, 1785 MHz by default). The clocks were set only by the game's
+ * watchdog, which starts after this menu: the pre-compilation, all CPU, ran at the system's 1020 MHz (91070 programs,
+ * over an hour, 2026-12-08). clocks_nx.c sets them up here and the progress callbacks set them again every 3 s (the
+ * system resets them, e.g. on a performance mode change); sdmc:/switch/gow3/clock_off leaves them alone */
+void nx_clock_tick(char *line, size_t size); /* clocks_nx.c */
+unsigned nx_clock_get_mhz(int m);
+static u64 s_pre_clock_at;
+/* tools/aot/aot_main.cpp asks it before the blocks (A300): the SD card's free bytes, -1 unknown */
+long long gow3_sd_free_bytes(void) {
+    FsFileSystem *fs = fsdevGetDeviceFileSystem("sdmc");
+    s64 free_bytes = 0;
+    return fs && R_SUCCEEDED(fsFsGetFreeSpace(fs, "/", &free_bytes)) ? (long long)free_bytes : -1;
+}
+static void precompile_clock(void) {
+    if (s_pre_clock_at && armTicksToNs(armGetSystemTick() - s_pre_clock_at) < 3000000000ULL) return;
+    s_pre_clock_at = armGetSystemTick();
+    nx_clock_tick(NULL, 0);
+}
 static int s_pre_rate_first = -1;
 static int s_pre_last_line;
 static void precompile_say(const char *msg) {
@@ -346,6 +364,7 @@ static int precompile_progress(int done, int total) {
         precompile_say("cancelado pelo [+]");
         return 0;
     }
+    precompile_clock();
     if (last_draw && armTicksToNs(armGetSystemTick() - last_draw) < 500000000ULL && done % 100) return 1;
     last_draw = armGetSystemTick();
     const double s = (double)armTicksToNs(armGetSystemTick() - s_pre_t0) / 1e9;
@@ -356,10 +375,11 @@ static int precompile_progress(int done, int total) {
         if (s_pre_rate_first < 0) s_pre_rate_first = done, s_pre_rate_t0 = armGetSystemTick();
         const double run = (double)armTicksToNs(armGetSystemTick() - s_pre_rate_t0) / 1e9;
         const double rate = done > s_pre_rate_first ? run / (done - s_pre_rate_first) : 0;
-        printf("\r      %d de %d programas, %.2f s cada, faltam ~%.0f min, heap %u MB   ", done, total, rate, rate * (total - done) / 60,
-               (unsigned)gow3_heap_free_mb());
+        printf("\r      %d de %d programas, %.2f s cada, faltam ~%.0f min, CPU %u MHz   ", done, total, rate, rate * (total - done) / 60,
+               nx_clock_get_mhz(0));
         if (g_gow3_log_file && done % 100 == 0) {
-            fprintf(g_gow3_log_file, "[PRECOMPILAR] %d de %d, %.2f s cada, heap %u MB\n", done, total, rate, (unsigned)gow3_heap_free_mb());
+            fprintf(g_gow3_log_file, "[PRECOMPILAR] %d de %d, %.2f s cada, heap %u MB, CPU %u MHz\n", done, total, rate, (unsigned)gow3_heap_free_mb(),
+                    nx_clock_get_mhz(0));
             gow3_log_flush();
         }
     }
@@ -376,6 +396,7 @@ static int precompile_keepalive(const char *what, int done, int total) {
         precompile_say("cancelado pelo [+]");
         return 0;
     }
+    precompile_clock();
     printf("\r      %s: %d de %d   ", what, done, total);
     s_pre_last_line = 1;
     safe_console_update();
@@ -400,6 +421,14 @@ static bool precompile_menu(const char *found_path, bool can_start) {
     safe_console_update();
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&s_pad_menu);
+    precompile_clock();
+    {
+        char cpu[64];
+        /* the rate asked (the menu's Clock tab, gow3_nx.ini); the progress line shows the one in use */
+        snprintf(cpu, sizeof(cpu), nx_clock_get_mhz(0) ? "CPU: %d MHz pedidos (aba Clock do menu)" : "CPU no clock do sistema (clock_off ou sem clkrst)",
+                 g_settings.cpu_mhz);
+        precompile_say(cpu);
+    }
     s_pre_t0 = armGetSystemTick();
     const size_t heap_before = gow3_heap_free_mb();
     /* per-thread heaps while it runs (A210: newlib's malloc has one lock; precomp/alloc_wrap.cpp) */
