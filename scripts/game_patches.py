@@ -16,8 +16,8 @@ there they are x86 detours, here a condition in the translated C.
   Health       0x503fe, `vmovss [r13+0x1cc], xmm0` (the character's health store; GOW3rehooked's
                InfiniteHealth, from Celogamez's GoldHEN cheat): with g_cheat_health and the byte at
                r13+0x298 zero (the player) the maximum at r13+0x1d0 is stored. Test runs only
-               (live_cmd "vidainf 1"). A199 applied it to the promoted game_002.c by hand: on a
-               regeneration it is to be added here in the pre-promotion form.
+               (live_cmd "vidainf 1"). Now a hook in scripts/game_hooks.py (on the promoted code, as A199
+               applied it by hand).
 
 Usage: game_patches.py [files...]   (default: every game_NNN.c; files already patched are skipped)
 """

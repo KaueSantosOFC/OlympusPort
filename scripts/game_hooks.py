@@ -89,6 +89,23 @@ HOOKS = [
                "    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
         "decl": "struct X64Ctx; void gow3_pool_alloc_seen(struct X64Ctx *ctx); /* pool_trim.c */",
     },
+    {
+        # A199 (applied by hand to the promoted game_002.c until 2026-12-08): infinite health for test runs (live_cmd
+        # "vidainf 1|3", the menu's Jogo tab). 0x503fe is `vmovss [r13+0x1cc], xmm0`, the character's health store
+        # (GOW3rehooked's InfiniteHealth, from Celogamez's GoldHEN cheat): with g_cheat_health and the byte at r13+0x298
+        # zero (the player; bit 2: everyone) the maximum at r13+0x1d0 is stored. g_cheat_health is in x64ctx.h.
+        "name": "vida infinita (0x503fe)",
+        "label": "L_0x503fe:",
+        "old": "L_0x503fe:\n    {\n        xv_u32 r = (xv_u32)(V0);\n"
+               "        xv_st(X64_ADDR(R_r13 + 0x1ccULL, 0x503fe), (xv128)(r), 4);",
+        "new": "L_0x503fe:\n    {\n        xv_u32 r = (xv_u32)(V0);\n"
+               "        /* gow3 hook (scripts/game_hooks.py): infinite health (cheat.c, live_cmd \"vidainf\") */\n"
+               "        if (__builtin_expect(g_cheat_health, 0) &&\n"
+               "            (g_cheat_health & (*(const uint8_t *)(X64_ADDR(R_r13 + 0x298ULL, 0x503fe)) == 0 ? 1 : 2)))\n"
+               "            r = (xv_u32)(xv_ld(X64_ADDR(R_r13 + 0x1d0ULL, 0x503fe), 4));\n"
+               "        xv_st(X64_ADDR(R_r13 + 0x1ccULL, 0x503fe), (xv128)(r), 4);",
+        "decl": "",
+    },
 ]
 
 
@@ -123,7 +140,7 @@ def main():
             status = 1
             continue
         text = text.replace(hook["old"], hook["new"])
-        if hook["decl"] not in text:
+        if hook["decl"] and hook["decl"] not in text:
             at = text.index("\n", text.index("#include")) + 1
             text = text[:at] + hook["decl"] + "\n" + text[at:]
         with open(path, "w", encoding="utf-8") as f:

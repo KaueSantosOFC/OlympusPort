@@ -92,8 +92,10 @@ def main():
         lo, hi = function_bounds(rva)
         return is_function_start(lo) and lo < rva < hi
 
+    # PLT0 (the lazy-binding entry every PLT stub falls back to) is seeded too: no call names it, and a regeneration
+    # from scratch (no dispatch table yet) has to give the same function set as one over an earlier tree
     seeds = set(ranges) | set(mod_ranges) | module_inits | {r for r in existing_table() if PLT_START <= r < TEXT_END} | \
-        {r for r in reloc_code_targets() if not inside_function(r)}
+        {r for r in reloc_code_targets() if not inside_function(r)} | {PLT_START}
     todo = sorted(seeds)
     todo = [r for r in todo if is_code(r)]
 
