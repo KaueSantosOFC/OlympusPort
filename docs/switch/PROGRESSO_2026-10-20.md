@@ -5016,3 +5016,37 @@ sessao compara.
   o passo do quadro.
 - scripts/referencia.json regravado (codigo bb935c3a...). Builds: out/builds/A297c_brilho_orbes60_hera_20a847fa (o
   hash do tradutor e o do A296, 0xa0dd0c9fb73dd4c5: o cache AOT antigo e ignorado uma vez e refeito).
+
+## 2026-12-08 — rosto do Kratos (continuacao): as manchas do menu sao o relampago
+
+- O usuario esclareceu: o defeito e no jogo, apos Novo Jogo, com o Kratos andando ("texturas borbulhando").
+- No menu (tela de dificuldade, rajadas de 96 prints): manchas em ~5-8 de 96 quadros com defer 0/1, specmemo/tmemo/
+  afront/drawfast/walker/occl 0, flipfirst 0: nada muda. Nenhuma textura carregada no menu (541 o tempo todo), entao
+  nao e o placeholder branco do limite de cargas por quadro (MaxTextureLoadsPerFrame 32).
+- A298 (8e73fb94, instalado): live_cmd "tracelog N [prog...]" rastreia N quadros so no log (sem dumps; ~1 quadro/s
+  enquanto rastreia) e o rastro traz o hash de cada buffer do draw. Cabeca no menu: prepasse progs 13/14, cor 16/19/
+  21/22/26; entre quadros so mudam os ossos (vs_b0 16 KB), vs_b1, o ps_b0 e o cubo de luz ambiente 8x8x6 do compute 1
+  (buffer duplo, alterna). "ubodiag 21 400": o vs2 (96 bytes) do VS da cabeca tem uma luz nas palavras 16-23; em
+  rajadas de ~8-20 quadros ela vira direcional (w19 = 0, direcao ~(0, 0.5, -0.87)) com cor subindo e descendo
+  (9.6 -> 25 -> 66 -> 123 -> 110 -> 53 -> 21 -> 5, depois outra rampa): o relampago da tempestade. No print com a
+  mancha o raio aparece no ceu no quadro anterior. Luz por vertice e saturada: regioes brancas com borda de poligono.
+  Por isso nenhuma chave mudava a contagem.
+- Em aberto: se no PS4 o relampago clareia o rosto do mesmo jeito (perguntado ao usuario), e o "borbulhar" no jogo
+  (a abertura em Gaia tambem tem tempestade). Candidatos se nao for o relampago: amostragem espacada do cache de
+  vertices (vstable/vgarlic) em malhas que voltam a mudar, placeholder branco pelo limite de cargas de textura.
+
+## 2026-12-08 — A299: o "borbulhar" do Kratos era o EQUAL sem posicao exata (corrigido)
+
+- Video do usuario (VID_20261208_152856): ao confirmar Novo Jogo, nos closes do rosto da abertura, a pele mostra
+  remendos com borda de poligono. Rajada da transicao no A298: no close do olho a pele vira cacos serrilhados; com
+  "eqslope 1000" (o declive antigo do vies do EQUAL) o mesmo close sai limpo.
+- Causa: desde o log 200 os VS rodam sem "precise" (desempenho) e o UAM funde multiplica-soma de um jeito no VS da
+  pre-passada de profundidade e de outro no da passada EQUAL; a posicao difere ate fracao de pixel em closes de malha
+  com skinning. O declive 1 cobria; o A281 baixou para 1/256 px (caixa verde sob o chao) e os buracos apareceram.
+- O "invariant" que o SPIRV-Cross poe dentro do bloco gl_PerVertex nao chega ao propagate_invariance do Mesa do UAM
+  (0 instrucoes PRECISE no TGSI). Um "invariant gl_Position;" global chega: so a cadeia da posicao fica precise (VS
+  com skinning testado no uam do PC: 286 instrucoes PRECISE, 29 MAD ainda fundidas, 6336 -> 6528 bytes).
+- A299 (f0f370c6, instalado): a linha e inserida depois do bloco em todo VS (36 de 36 VS do AOT tem o bloco; no
+  console 0 sem bloco, 84 programas 0 falhas); versao do tcache com 0x800. sdmc:/switch/gow3/dk_vs_no_invariant
+  desliga. Closes da abertura limpos com o declive do A281 (0.004), FPS igual (52-60 na cena).
+- O cache AOT continua para ser gerado de novo no PC (versao do tradutor e agora tambem a do tcache).

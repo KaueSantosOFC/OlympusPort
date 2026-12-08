@@ -143,6 +143,25 @@ std::string g_draw_detail; /* dk_debug: GPU addresses the draw being recorded re
 std::vector<uint64_t> g_trace_frames;
 bool g_tracing = false;
 bool g_burst_tracing = false; /* a burst's traces skip the texture dumps (log 193: 29 frames with them took the console down) */
+/* A298: live_cmd "tracelog N [prog...]": the next N frames traced in the log only (no dumps), only the draws of the
+ * programs given when there are any, each buffer a draw reads with a hash of what it held (Kratos' tattoo white in
+ * single frames of the menu, 2026-12-08: what differs in the bad frame) */
+std::atomic<int> g_tracelog_request{0};
+uint32_t g_tracelog_progs[8];
+std::atomic<int> g_tracelog_prog_count{0};
+std::vector<uint32_t> g_trace_progs; /* empty: every program */
+bool TraceWanted(uint32_t number) {
+    if (g_trace_progs.empty()) return true;
+    for (uint32_t n : g_trace_progs)
+        if (n == number) return true;
+    return false;
+}
+uint32_t TraceHash(const void* data, uint32_t bytes) {
+    const uint8_t* b = static_cast<const uint8_t*>(data);
+    uint32_t h = 2166136261u;
+    for (uint32_t i = 0; i < bytes; i++) h = (h ^ b[i]) * 16777619u;
+    return h;
+}
 /* A275: the videos' own traces (VideoDrawSeen) */
 uint64_t g_video_last_draw = 0, g_video_trace_at = 0;
 int g_video_seq = 0, g_video_traced = 0;
@@ -508,6 +527,15 @@ bool g_ps_precise = false; /* dk_ps_precise: pixel stages keep "precise" */
  * since; sdmc:/switch/gow3/dk_vs_precise keeps it (and the old tcache.bin). Its translation cache
  * is tcache_vsnp.bin */
 bool g_vs_noprecise = true;
+/* A299 (2026-12-08): without "precise" UAM fused multiply-add in one program's VS and not in the other's, so the
+ * depth pre-pass and the EQUAL pass placed a vertex up to a fraction of a pixel apart. The slope bias of 1 covered
+ * it until A281 made it 1/256 px (the green box): the skinned face in the new game's close-ups then let the pre-pass
+ * through in polygon-shaped patches ("bubbling", video of 2026-12-08). SPIRV-Cross's "invariant" inside the
+ * gl_PerVertex block does not reach UAM's propagate_invariance (0 precise instructions); a global
+ * "invariant gl_Position;" does: only what the position depends on stays precise (a skinned VS: 286 precise TGSI
+ * instructions, the rest still fused, 6336 -> 6528 bytes). sdmc:/switch/gow3/dk_vs_no_invariant: without it */
+bool g_vs_invariant = true;
+uint32_t g_vs_invariant_missing = 0;
 bool g_ps_trivial = false; /* sdmc:/switch/gow3/dk_ps_trivial (debug) */
 
 uint8_t* StampCpu(int slot) { return static_cast<uint8_t*>(dkMemBlockGetCpuAddr(g_stamp_mem)) + slot * StampSlotBytes; }
@@ -2402,6 +2430,14 @@ bool PrepareProgram(DkProgram& p, const Regs& regs, bool rect, std::string src[S
      * bit-exact (log 158: the main pass 45 ms a frame). sdmc:/switch/gow3/dk_ps_precise keeps it. */
     if (!g_ps_precise) ReplaceAll(src[StagePs], "precise ", "");
     if (g_vs_noprecise) ReplaceAll(src[StageVs], "precise ", "");
+    if (g_vs_noprecise && g_vs_invariant) {
+        const size_t block = src[StageVs].find("out gl_PerVertex");
+        const size_t end = block == std::string::npos ? block : src[StageVs].find("};", block);
+        if (end != std::string::npos)
+            src[StageVs].insert(end + 2, "\ninvariant gl_Position;");
+        else if (g_vs_invariant_missing++ < 4)
+            Log("[deko3d] A299: VS sem o bloco gl_PerVertex, posicao sem invariant");
+    }
     p.draw_block[1] = ScaleTargetCoords(src[StagePs], p.draw_block[1]);
     ConvertToUboCached(src[StageVs], p.ubo_mask[0]);
     ConvertToUboCached(src[StagePs], p.ubo_mask[1]);
@@ -3303,6 +3339,7 @@ uint64_t TCacheVersion() {
         h = (h ^ v) * 1099511628211ull;
     if (!g_ubo_pick) h = (h ^ 0x200) * 1099511628211ull; /* 6: uniform reads by known component (log 171); dk_ubo_pick: the format 5 cache */
     if (g_vs_noprecise) h = (h ^ 0x400) * 1099511628211ull; /* its own file anyway (TCachePathFor) */
+    if (g_vs_noprecise && g_vs_invariant) h = (h ^ 0x800) * 1099511628211ull; /* A299: VS with invariant gl_Position */
     /* the translator's sources (translator_hash.cmake, session 218): a translation of an older
      * translator is never taken again (the blood and the water particles, gone with the cache on) */
     h = (h ^ GOW3_TRANSLATOR_HASH) * 1099511628211ull;
@@ -5259,6 +5296,12 @@ void BindStageBuffers(Gow3::TranslatedStage& st, const Shader::ShaderParams& par
         }
         const bool skip_stage = stage == DkStage_Vertex ? g_skip_ssbo_vs : g_skip_ssbo_ps;
         if (!bytes || g_skip_ssbo || skip_stage) bytes = sizeof(zero), data = zero;
+        if (g_tracing) {
+            char b[80];
+            std::snprintf(b, sizeof(b), " %s_b%u=%08x/%u%s%s", stage == DkStage_Vertex ? "vs" : "ps", i, TraceHash(data, bytes), bytes,
+                          (ubo_mask >> i & 1) ? "u" : "", desc.buffer_type == Shader::BufferType::Flatbuf ? "f" : "");
+            g_draw_detail += b;
+        }
         if (g_ubo_diag_left > 0 && g_bind_prog_number == g_ubo_diag_prog) {
             char b[200];
             std::snprintf(b, sizeof(b), "[deko3d] GLSL do programa %u: buffer %s%u tipo %u%s, %u bytes, frame %llu:", g_bind_prog_number,
@@ -8805,7 +8848,7 @@ extern "C" void gow3_dk_draw(const uint32_t* raw, const Gow3Draw* d) {
                       int(dc.depth_enable), int(dc.depth_write_enable), unsigned(dc.depth_func), (unsigned long long)regs.depth_buffer.DepthAddress(),
                       int(regs.polygon_control.cull_front), int(regs.polygon_control.cull_back), int(regs.polygon_control.front_face),
                       int(regs.IsClipDisabled()), int(regs.clipper_control.ZclipEnable()), v.xoffset, v.xscale, v.yoffset, v.yscale, v.zoffset, v.zscale);
-        Log(std::string(t) + g_draw_detail);
+        if (TraceWanted(p->number)) Log(std::string(t) + g_draw_detail);
         g_traced_draws++;
     }
     if (g_dk_debug) {
@@ -9357,6 +9400,13 @@ extern "C" void gow3_dk_set_pacing(int sync_frame, int slowmo_ms) {
     if (slowmo_ms >= 0) g_slowmo_ms = slowmo_ms > 2000 ? 2000 : slowmo_ms;
 }
 
+extern "C" void gow3_dk_trace_log(int frames, const int* progs, int count) {
+    count = count < 0 ? 0 : count > 8 ? 8 : count;
+    for (int i = 0; i < count; i++) g_tracelog_progs[i] = uint32_t(progs[i]);
+    g_tracelog_prog_count.store(count, std::memory_order_release);
+    g_tracelog_request.store(frames < 1 ? 1 : frames > 64 ? 64 : frames);
+}
+
 extern "C" void gow3_dk_capture_burst(int frames) {
     g_capture_burst.store(frames < 1 ? 1 : frames > 32 ? 32 : frames);
 }
@@ -9528,7 +9578,18 @@ extern "C" int gow3_dk_present(uint64_t address, uint32_t width, uint32_t height
         g_traced_draws = 0;
         Log("[deko3d] trace: inicio no frame " + std::to_string(g_frame));
     }
+    if (const int frames = g_tracelog_request.exchange(0)) {
+        const int count = g_tracelog_prog_count.load(std::memory_order_acquire);
+        g_trace_progs.assign(g_tracelog_progs, g_tracelog_progs + count);
+        for (int i = 1; i <= frames; i++) g_trace_frames.push_back(g_frame + i);
+        g_burst_tracing = true;
+        std::string progs;
+        for (uint32_t n : g_trace_progs) progs += " " + std::to_string(n);
+        Log("[deko3d] tracelog: frames " + std::to_string(g_frame + 1) + " a " + std::to_string(g_frame + frames) + " so no log" +
+            (progs.empty() ? std::string(", todos os programas") : ", programas" + progs));
+    }
     if (const int burst = g_capture_burst.exchange(0)) {
+        g_trace_progs.clear(); /* a capture traces every draw */
         mkdir("sdmc:/switch/gow3/rtdump", 0777);
         for (int i = 1; i <= burst; i++) g_dump_frames.push_back(g_frame + i), g_trace_frames.push_back(g_frame + i);
         g_burst_tracing = true;
@@ -10004,6 +10065,8 @@ extern "C" int gow3_dk_init(int window_width, int window_height) {
     g_auto_stamp_on = FlagFile("dk_quadro_medido");
     g_ps_precise = FlagFile("dk_ps_precise");
     g_vs_noprecise = !FlagFile("dk_vs_precise");
+    g_vs_invariant = !FlagFile("dk_vs_no_invariant");
+    if (!g_vs_invariant) Log("[deko3d] dk_vs_no_invariant: posicao dos VS sem invariant (A298)");
     /* opt-in while it is tested (new translations: the first run compiles the shaders again) */
     g_gow3_wqm = FlagFile("dk_wqm");
     g_tcache_fresh = !FlagFile("dk_tcache_old"); /* tcache_r2.bin by default (A249; dk_tcache_fresh was a file) */

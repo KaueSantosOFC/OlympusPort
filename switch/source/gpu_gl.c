@@ -803,6 +803,15 @@ void gpu_remote_command(const char *line) {
         if (s_dk) gow3_dk_set_pacing(-1, v);
     } else if (sscanf(line, "capture %d", &v) == 1) {
         if (s_dk) gow3_dk_capture_burst(v);
+    } else if (sscanf(line, "tracelog %d", &v) == 1) {
+        /* "tracelog N [prog...]": N frames traced in the log only, the draws of up to 8 programs when given (A298) */
+        int progs[8], count = 0, used = 0, n = 0;
+        const char *q = line + 8;
+        sscanf(q, " %*d%n", &used);
+        q += used;
+        while (count < 8 && sscanf(q, " %d%n", &progs[count], &n) == 1) count++, q += n;
+        if (s_dk) gow3_dk_trace_log(v, progs, count);
+        if (g_gow3_log_file) fprintf(g_gow3_log_file, "[CMD] tracelog %d (%d programas)\n", v, count);
     } else if (sscanf(line, "abscope %d", &v) == 1) {
         if (s_dk) gow3_dk_set_ab_scope(v);
     } else if (sscanf(line, "specmemo %d", &v) == 1) {

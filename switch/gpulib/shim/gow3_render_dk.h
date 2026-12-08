@@ -37,6 +37,7 @@ void gow3_dk_set_spec_memo(int on);
 void gow3_dk_set_ab_scope(int scope);
 void gow3_dk_set_vcache(const char* what, int value);
 void gow3_dk_capture_burst(int frames);
+void gow3_dk_trace_log(int frames, const int *progs, int count); /* A298: live_cmd "tracelog N [prog...]" */
 void gow3_dk_set_pacing(int sync_frame, int slowmo_ms);
 void gow3_dk_set_tile_flush(int mode);
 void gow3_dk_set_vardiag(int n);
