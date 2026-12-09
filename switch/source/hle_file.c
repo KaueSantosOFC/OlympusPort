@@ -21,6 +21,7 @@
 #include "../include/gow3_settings.h"
 #include "../include/lazy_mem.h"
 #include "../include/ui_choice.h"
+#include "../include/wadz.h"
 
 #define SCE_ERR(n) ((uint64_t)(int64_t)(int32_t)(0x80020000u | (uint32_t)(n)))
 #define MAX_FILES 256
@@ -72,6 +73,8 @@ typedef struct {
     char guest[256];
     char host[512];
     Mutex io;            /* position + read/write as one step: reads run without the HLE lock */
+    WadZ *z;             /* a compressed WAD (A306, wadz.c): reads, seeks and sizes go through it; fp is its file */
+    uint64_t zpos;       /* its position (plain bytes) */
 } GFile;
 static GFile s_files[MAX_FILES];
 static uint64_t s_opens, s_reads, s_bytes;
@@ -286,8 +289,54 @@ static int stat_off(const char *path, struct stat *st, int *err) {
     if (j.rc && j.err == ENOENT) bonus_missing(path);
     return j.rc;
 }
-typedef struct { const char *path, *mode; FILE *fp; int err; } OpenJob;
-static void open_job(void *arg) { OpenJob *j = arg; j->fp = fopen(j->path, j->mode); j->err = j->fp ? 0 : errno; }
+/* A306: a .WAD path (the only files that can be compressed, wadz.h) */
+static int is_wad(const char *path) {
+    const size_t n = strlen(path);
+    return n > 4 && !strcasecmp(path + n - 4, ".WAD");
+}
+/* the plain size of a compressed WAD for stat, kept by path (the files do not change while the game runs); 0 plain */
+static Mutex s_wad_size_lock;
+static struct { uint64_t key, size; } s_wad_sizes[1024];
+static uint64_t path_key(const char *p) {
+    uint64_t h = 14695981039346656037ull;
+    while (*p) h = (h ^ (uint8_t)*p++) * 1099511628211ull;
+    return h | 1;
+}
+static uint64_t wad_plain_size(const char *path) {
+    const uint64_t key = path_key(path);
+    const unsigned slot0 = (unsigned)(key % 1024);
+    mutexLock(&s_wad_size_lock);
+    for (unsigned i = 0; i < 1024; i++) {
+        const unsigned k = (slot0 + i) % 1024;
+        if (s_wad_sizes[k].key == key) { const uint64_t v = s_wad_sizes[k].size; mutexUnlock(&s_wad_size_lock); return v; }
+        if (!s_wad_sizes[k].key) break;
+    }
+    mutexUnlock(&s_wad_size_lock);
+    uint64_t size = 0;
+    if (wadz_probe(path, &size) != 1) size = 0;
+    mutexLock(&s_wad_size_lock);
+    for (unsigned i = 0; i < 1024; i++) {
+        const unsigned k = (slot0 + i) % 1024;
+        if (!s_wad_sizes[k].key || s_wad_sizes[k].key == key) { s_wad_sizes[k].key = key, s_wad_sizes[k].size = size; break; }
+    }
+    mutexUnlock(&s_wad_size_lock);
+    return size;
+}
+
+typedef struct { const char *path, *mode; FILE *fp; int err; WadZ *z; } OpenJob;
+static void open_job(void *arg) {
+    OpenJob *j = arg;
+    j->fp = fopen(j->path, j->mode);
+    j->err = j->fp ? 0 : errno;
+    /* A306: a compressed WAD read through its reader (the header and the block table now, on the IO thread) */
+    if (j->fp && !strcmp(j->mode, "rb") && is_wad(j->path)) {
+        j->z = wadz_attach(j->fp);
+        if (!j->z && errno == EIO && g_gow3_log_file) {
+            fprintf(g_gow3_log_file, "[FILE] WAD compactado com cabecalho estragado: %s (lido como arquivo comum)\n", j->path);
+            gow3_log_flush();
+        }
+    }
+}
 static void close_job(void *arg) { fclose((FILE *)arg); }
 
 /* sceKernelOpen(path, flags, mode) */
@@ -320,9 +369,11 @@ static uint64_t k_open(X64Ctx *ctx) {
         if (exists && (flags & 0x800) && (flags & 0x200)) { f->used = 0; return SCE_ERR(17); }
         const char *mode = (flags & 3) == 0 ? "rb" : (flags & 0x400) || !exists ? ((flags & 3) == 1 ? "wb" : "w+b")
                          : (flags & 0x8) ? "ab" : "r+b";
-        OpenJob j = {path, mode, NULL, 0};
+        OpenJob j = {path, mode, NULL, 0, NULL};
         hle_offload(open_job, &j);
         f->fp = j.fp;
+        f->z = j.z;
+        f->zpos = 0;
         if (!f->fp) { f->used = 0; return sce_error(j.err); }
     }
     f->used = 1;
@@ -345,8 +396,10 @@ static uint64_t k_close(X64Ctx *ctx) {
         gow3_log_flush();
     }
     FILE *fp = f->fp;
+    WadZ *z = f->z;
     free_listing(f);
     memset(f, 0, sizeof(*f));
+    wadz_free(z);
     if (fp) hle_offload(close_job, fp); /* the slot is free already */
     return 0;
 }
@@ -438,6 +491,21 @@ typedef struct {
 static void read_job(void *arg) {
     ReadJob *j = (ReadJob*)arg;
     mutexLock(&j->f->io);
+    if (j->f->z) {
+        /* A306: a compressed WAD: its blocks unpacked by the CPU into the destination */
+        lazy_mem_commit_range(j->dst, j->want);
+        const uint64_t at = j->at >= 0 ? (uint64_t)j->at : j->f->zpos;
+        j->got = wadz_pread(j->f->z, j->dst, j->want, at);
+        if (j->at < 0) j->f->zpos = at + j->got;
+        if (j->got < j->want && at + j->got < wadz_size(j->f->z) && g_gow3_log_file) {
+            static uint32_t s_zerr;
+            if (s_zerr++ < 64)
+                fprintf(g_gow3_log_file, "[FILE] ERRO no WAD compactado %s: %zu de %zu bytes em %llu (errno %d)\n", j->f->host, j->got,
+                        j->want, (unsigned long long)at, errno);
+        }
+        mutexUnlock(&j->f->io);
+        return;
+    }
     long saved = 0;
     if (j->at >= 0) {
         saved = ftell(j->f->fp);
@@ -481,7 +549,7 @@ static uint64_t k_read(X64Ctx *ctx) {
     hle_offload(read_job, &j);
     size_t n = j.got;
     s_reads++; s_bytes += n;
-    log_big_read(f, ctx->rdx, n, j.dst, -1);
+    log_big_read(f, ctx->rdx, n, j.dst, f->z ? (int64_t)(f->zpos - n) : -1);
     return n;
 }
 
@@ -529,6 +597,14 @@ static uint64_t k_lseek(X64Ctx *ctx) {
         return SCE_ERR(22);
     }
     mutexLock(&f->io);
+    if (f->z) {
+        /* A306: the position in the plain bytes */
+        const int64_t base = whence == 0 ? 0 : whence == 1 ? (int64_t)f->zpos : (int64_t)wadz_size(f->z);
+        const int64_t to = base + offset;
+        if (to >= 0) f->zpos = (uint64_t)to;
+        mutexUnlock(&f->io);
+        return to < 0 ? SCE_ERR(22) : (uint64_t)to;
+    }
     int err = fseeko(f->fp, (off_t)offset, whence) ? errno : 0;
     uint64_t pos = (uint64_t)ftello(f->fp);
     mutexUnlock(&f->io);
@@ -545,6 +621,11 @@ static uint64_t k_stat(X64Ctx *ctx) {
     struct stat st;
     int err = 0;
     if (stat_off(path, &st, &err)) return sce_error(err);
+    if (S_ISREG(st.st_mode) && is_wad(path)) {
+        /* A306: a compressed WAD shows its plain size */
+        const uint64_t plain = wad_plain_size(path);
+        if (plain) st.st_size = (off_t)plain, st.st_blocks = (blkcnt_t)((plain + 511) / 512);
+    }
     convert_stat(&st, out);
     return 0;
 }
@@ -556,6 +637,7 @@ static uint64_t k_fstat(X64Ctx *ctx) {
     if (!out) return SCE_ERR(14);
     struct stat st;
     if (stat(f->host, &st)) return sce_error(errno);
+    if (f->z) st.st_size = (off_t)wadz_size(f->z), st.st_blocks = (blkcnt_t)((wadz_size(f->z) + 511) / 512);
     convert_stat(&st, out);
     return 0;
 }

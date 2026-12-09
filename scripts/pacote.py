@@ -2,7 +2,7 @@
 """From your PS4 dump to the Switch package, every step in order (gerar.sh runs it in the build container).
 
     python3 scripts/pacote.py <dump> [--atualizacao DIR] [--de ETAPA] [--ate ETAPA] [--jobs N] [--limpo]
-                              [--receitas FILE]
+                              [--receitas FILE] [--jogo-em DIR] [--sem-jogo] [--com-bonus] [--wads-originais]
 
 <dump> is the game's folder (eboot.bin, sce_module, sce_sys, EXEC) with the 01.02 update applied, or the base game
 with the update's folder in --atualizacao (its eboot.bin, sce_module and sce_sys are used). Steps:
@@ -16,6 +16,11 @@ with the update's folder in --atualizacao (its eboot.bin, sce_module and sce_sys
   gpulib   switch/gpulib/build/libgow3shader.a (CMake): shader translation and the deko3d renderer
   nro      switch/gow3_switch.nro
   pacote   out/pacote/: what goes on the SD card, with LEIA-ME.txt
+  jogo     out/jogo_sd/switch/gow3/game/CUSA01623/: the game for the SD card (A306), base and update merged, the WADs
+           compressed (tools/wadz/wadz_pack, the format of switch/source/wadz.c that the console reads) and without
+           the bonus videos (16 GB): about 24 GB instead of 48. A run again copies only what changed.
+           --jogo-em DIR writes it under DIR (the SD card itself, for one); --sem-jogo skips it; --com-bonus keeps
+           the bonus videos; --wads-originais copies the WADs as they are
 
 --de / --ate run a part (e.g. --de nro after changing only switch/source). --limpo removes the build folders first.
 --receitas copies GOW3rehooked's recipes-hash2-aes.bin into the package (for the console's shader pre-compiling [Y]).
@@ -31,7 +36,7 @@ ROOT = Path(__file__).resolve().parent.parent
 GAME = ROOT / 'switch/source/game'
 REF = ROOT / 'scripts/referencia.json'
 LOG = ROOT / 'out/gerar.log'
-STEPS = ['imagem', 'codigo', 'uam', 'gpulib', 'nro', 'pacote']
+STEPS = ['imagem', 'codigo', 'uam', 'gpulib', 'nro', 'pacote', 'jogo']
 PASSES = ['direct_calls', 'game_hooks', 'frame_stages', 'abi_calls', 'live_calls', 'shuffles', 'spin_local',
           'inline_leaves', 'pshufb_tbl']
 TITLE, APP_VER = 'CUSA01623', '01.02'
@@ -169,6 +174,107 @@ def step_pacote(a, ref):
     print(f'    {out.relative_to(ROOT)}: {size / 1e6:.0f} MB')
 
 
+# ---- jogo (A306): the game for the SD card ----------------------------------------------------------------------
+BONUS = ('EXEC/CINEMATICS/BONUS', 'EXEC/SOUNDS/STREAMS_PS4/CINEMATICS/BONUS')
+
+
+def is_bonus(rel):
+    """A bonus video or its sound (Treasures > Videos): the game shows a notice when one is missing (hle_file.c)."""
+    r = rel.upper()
+    return r.startswith(BONUS) and r.endswith(('.BSF', '.XVAG'))
+
+
+def is_wad(rel):
+    r = rel.upper()
+    return r.startswith('EXEC/WAD/') and r.endswith('.WAD')
+
+
+def wadz_plain_size(path):
+    """The plain size in a compressed WAD's header (switch/include/wadz.h), or None for any other file."""
+    try:
+        with open(path, 'rb') as f:
+            h = f.read(24)
+    except OSError:
+        return None
+    return struct.unpack_from('<Q', h, 16)[0] if len(h) == 24 and h[:8] == b'G3WADZ01' else None
+
+
+def run_live(cmd):
+    """cmd with its lines shown as they come (and in out/gerar.log)."""
+    with open(LOG, 'a') as log:
+        log.write(f'\n$ {" ".join(map(str, cmd))}\n')
+        p = subprocess.Popen([str(c) for c in cmd], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for line in p.stdout:
+            log.write(line)
+            log.flush()
+            print('    ' + line.rstrip()[:200], flush=True)
+        if p.wait():
+            sys.exit(f'\nFALHOU ({p.returncode}): {" ".join(map(str, cmd))}\nlog completo: {LOG.relative_to(ROOT)}')
+
+
+def step_jogo(a, ref):
+    if a.sem_jogo:
+        print('    pulado (--sem-jogo): copie a sua dump para o SD')
+        return
+    if not a.dump:  # --de nro and the like, over a build already made
+        print('    pulado (sem a pasta da dump)')
+        return
+    dest = (a.jogo_em or ROOT / 'out/jogo_sd') / 'switch/gow3/game' / TITLE
+    files = {}
+    for root in [a.dump] + ([a.atualizacao] if a.atualizacao else []):  # the update over the base
+        for p in root.rglob('*'):
+            if p.is_file():
+                rel = p.relative_to(root).as_posix()
+                if a.com_bonus or not is_bonus(rel):
+                    files[rel] = p
+    copies, packs = [], []
+    for rel, src in sorted(files.items()):
+        dst, st = dest / rel, src.stat()
+        have = dst.stat() if dst.is_file() else None
+        fresh = have is not None and have.st_mtime >= st.st_mtime - 2  # FAT keeps 2 s
+        if is_wad(rel) and not a.wads_originais:
+            if not (fresh and wadz_plain_size(dst) == st.st_size):
+                packs.append((src, dst, st.st_size))
+        elif not (fresh and have.st_size == st.st_size and wadz_plain_size(dst) is None):
+            copies.append((src, dst, st.st_size))
+    # a run cut short leaves *.tmp (the copies' and wadz_pack's); nothing else there is removed (it may be the SD)
+    stale = [p for p in dest.rglob('*.tmp') if p.is_file()] if dest.is_dir() else []
+    for p in stale:
+        p.unlink()
+    dest.mkdir(parents=True, exist_ok=True)
+    need = sum(s for *_, s in copies) + sum(s for *_, s in packs) * 2 // 3 + (256 << 20)
+    free = shutil.disk_usage(dest).free
+    print(f'    {dest}: {len(copies)} arquivos a copiar, {len(packs)} WADs a compactar'
+          f'{", sem os videos bonus" if not a.com_bonus else ""} (~{need / 1e9:.1f} GB; {free / 1e9:.1f} GB livres)'
+          + (f'; {len(stale)} restos .tmp removidos' if stale else ''), flush=True)
+    if free < need:
+        sys.exit(f'espaco insuficiente em {dest}: precisa de ~{need / 1e9:.1f} GB, ha {free / 1e9:.1f} GB')
+    total, done, shown = sum(s for *_, s in copies), 0, time.time()
+    for src, dst, size in copies:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dst.with_name(dst.name + '.tmp')
+        shutil.copy2(src, tmp)  # with the time, for the next run's check
+        os.replace(tmp, dst)
+        done += size
+        if time.time() - shown > 5:
+            print(f'    copia: {done / 1e9:.1f} de {total / 1e9:.1f} GB', flush=True)
+            shown = time.time()
+    if packs:
+        tool = ROOT / 'out/wadz_pack'
+        sources = ['tools/wadz/wadz_pack.c', 'switch/source/wadz.c', 'switch/include/wadz.h', 'third_party/lz4/lz4.c',
+                   'third_party/lz4/lz4hc.c']
+        if not tool.exists() or any((ROOT / f).stat().st_mtime > tool.stat().st_mtime for f in sources):
+            run(['gcc', '-O2', '-Ithird_party/lz4', '-o', tool, 'tools/wadz/wadz_pack.c', 'switch/source/wadz.c',
+                 'third_party/lz4/lz4.c', 'third_party/lz4/lz4hc.c', '-lpthread'], show=0)
+        for _, dst, _ in packs:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+        listing = ROOT / 'out/wadz_lista.txt'
+        listing.write_text(''.join(f'{src}\t{dst}\n' for src, dst, _ in packs))
+        run_live([tool, '-j', str(a.jobs), '-n', '6', listing])
+    size = sum(p.stat().st_size for p in dest.rglob('*') if p.is_file())
+    print(f'    {dest}: {size / 1e9:.1f} GB')
+
+
 def readme_texts(recipes):
     """LEIA-ME.txt, README.txt and LEAME.txt for the package (Portuguese, English, Spanish)."""
     when = time.strftime('%Y-%m-%d %H:%M')
@@ -177,8 +283,10 @@ def readme_texts(recipes):
         'LEIA-ME.txt': f"""OlympusPort - pacote gerado da sua dump ({when})
 
 1. Copie a pasta "switch" daqui para a raiz do cartao SD.
-2. Copie a sua dump ({TITLE}, atualizacao {APP_VER}: a pasta com eboot.bin, sce_module, sce_sys e EXEC) para
-   sdmc:/switch/gow3/game/{TITLE}/  (base e atualizacao separadas: copie a base e depois a atualizacao por cima).
+2. O jogo: copie a pasta "switch" de out/jogo_sd para a raiz do cartao SD (a dump com os WADs compactados e sem
+   os videos bonus, ~24 GB; feita pela etapa jogo do gerador). Gerado com --sem-jogo: copie a sua dump ({TITLE},
+   atualizacao {APP_VER}: a pasta com eboot.bin, sce_module, sce_sys e EXEC) para sdmc:/switch/gow3/game/{TITLE}/
+   (base e atualizacao separadas: copie a base e depois a atualizacao por cima).
 3. No Sphaira, crie um forwarder de sdmc:/switch/gow3/gow3_switch.nro (espaco de enderecos de 39 bits, 4 nucleos)
    e abra o jogo sempre por ele.
 4. Shaders: na primeira abertura, [Y] pre-compila o cache do jogo inteiro no console (~45 min). Precisa de
@@ -190,7 +298,9 @@ No jogo, + e - juntos abrem o menu de opcoes. Nao distribua este pacote: ele vem
         'README.txt': f"""OlympusPort - package built from your dump ({when})
 
 1. Copy the "switch" folder from here to the root of the SD card.
-2. Copy your dump ({TITLE}, update {APP_VER}: the folder with eboot.bin, sce_module, sce_sys and EXEC) to
+2. The game: copy the "switch" folder from out/jogo_sd to the root of the SD card (the dump with the WADs
+   compressed and without the bonus videos, ~24 GB; made by the generator's game step). Built with --sem-jogo: copy
+   your dump ({TITLE}, update {APP_VER}: the folder with eboot.bin, sce_module, sce_sys and EXEC) to
    sdmc:/switch/gow3/game/{TITLE}/  (base game and update apart: copy the base, then the update over it).
 3. In Sphaira, create a forwarder of sdmc:/switch/gow3/gow3_switch.nro (39-bit address space, 4 cores) and always
    start the game from it.
@@ -203,7 +313,9 @@ In game, + and - together open the options menu. Do not share this package: it c
         'LEAME.txt': f"""OlympusPort - paquete generado desde tu dump ({when})
 
 1. Copia la carpeta "switch" de aqui a la raiz de la tarjeta SD.
-2. Copia tu dump ({TITLE}, actualizacion {APP_VER}: la carpeta con eboot.bin, sce_module, sce_sys y EXEC) a
+2. El juego: copia la carpeta "switch" de out/jogo_sd a la raiz de la tarjeta SD (el dump con los WAD
+   comprimidos y sin los videos extra, ~24 GB; hecho por el paso juego del generador). Generado con --sem-jogo:
+   copia tu dump ({TITLE}, actualizacion {APP_VER}: la carpeta con eboot.bin, sce_module, sce_sys y EXEC) a
    sdmc:/switch/gow3/game/{TITLE}/  (juego base y actualizacion separados: copia la base y luego la actualizacion
    encima).
 3. En Sphaira, crea un forwarder de sdmc:/switch/gow3/gow3_switch.nro (espacio de direcciones de 39 bits, 4
@@ -227,6 +339,10 @@ def main():
     ap.add_argument('--limpo', action='store_true')
     ap.add_argument('--receitas', type=Path)
     ap.add_argument('--gravar-referencia', action='store_true')
+    ap.add_argument('--jogo-em', type=Path)
+    ap.add_argument('--sem-jogo', action='store_true')
+    ap.add_argument('--com-bonus', action='store_true')
+    ap.add_argument('--wads-originais', action='store_true')
     a = ap.parse_args()
     ref = json.loads(REF.read_text()) if REF.exists() else {}
     if a.gravar_referencia:
@@ -253,7 +369,8 @@ def main():
         print(f'== {s}')
         globals()['step_' + s](a, ref)
         print(f'   {time.time() - t:.0f} s')
-    print(f'\npronto em {(time.time() - t0) / 60:.1f} min' + ('; o pacote esta em out/pacote' if 'pacote' in steps else ''))
+    print(f'\npronto em {(time.time() - t0) / 60:.1f} min' + ('; o pacote esta em out/pacote' if 'pacote' in steps else '')
+          + ('; o jogo para o SD em ' + str(a.jogo_em or 'out/jogo_sd') if 'jogo' in steps and a.dump and not a.sem_jogo else ''))
 
 
 if __name__ == '__main__':

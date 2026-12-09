@@ -48,6 +48,7 @@ extern "C" void gow3_rp_thread_done(void);          /* switch/source/precomp/all
 #endif
 #include "gow3_aot.h"
 #include "contrato.h" /* A274: the configurations of the game's own data */
+#include "../../switch/include/wadz.h" /* A306: compressed WADs on the SD card */
 #ifdef __linux__
 #include <sys/statvfs.h>
 #endif
@@ -179,14 +180,25 @@ const Mapped& Map(const std::string& name) {
     /* the console (A204): no mmap; the whole file read (the largest WAD is 455 MB), for the scan only, dropped after
      * it (UnmapWad); a translation reads its two shaders' bytes alone (FindShader) */
     if (FILE* f = std::fopen(path.c_str(), "rb")) {
-        std::fseek(f, 0, SEEK_END);
-        const long size = std::ftell(f);
-        std::fseek(f, 0, SEEK_SET);
-        if (size > 0)
-            if (u8* buf = static_cast<u8*>(std::malloc(size_t(size)))) {
-                if (std::fread(buf, 1, size_t(size), f) == size_t(size)) m.data = buf, m.size = size_t(size);
-                else std::free(buf);
-            }
+        if (WadZ* z = wadz_attach(f)) {
+            /* A306: a compressed WAD (switch/source/wadz.c), unpacked whole */
+            const uint64_t size = wadz_size(z);
+            if (size)
+                if (u8* buf = static_cast<u8*>(std::malloc(size_t(size)))) {
+                    if (wadz_pread(z, buf, size_t(size), 0) == size_t(size)) m.data = buf, m.size = size_t(size);
+                    else std::free(buf);
+                }
+            wadz_free(z);
+        } else {
+            std::fseek(f, 0, SEEK_END);
+            const long size = std::ftell(f);
+            std::fseek(f, 0, SEEK_SET);
+            if (size > 0)
+                if (u8* buf = static_cast<u8*>(std::malloc(size_t(size)))) {
+                    if (std::fread(buf, 1, size_t(size), f) == size_t(size)) m.data = buf, m.size = size_t(size);
+                    else std::free(buf);
+                }
+        }
         std::fclose(f);
     }
 #else
@@ -218,14 +230,31 @@ thread_local ShaderBytes g_shader_bytes[4];
 thread_local unsigned g_shader_bytes_next;
 thread_local std::string g_open_wad_name;
 thread_local FILE* g_open_wad = nullptr;
+thread_local WadZ* g_open_wadz = nullptr; /* A306: the open WAD when it is compressed */
+/* the thread's open WAD closed (at the end of a worker; it stayed open before A306) */
+void CloseOpenWad() {
+    wadz_free(g_open_wadz);
+    g_open_wadz = nullptr;
+    if (g_open_wad) std::fclose(g_open_wad);
+    g_open_wad = nullptr;
+    g_open_wad_name.clear();
+}
+/* n bytes at `at` of the open WAD, plain or compressed */
+bool ReadOpenWad(void* dst, size_t n, size_t at) {
+    if (g_open_wadz) return wadz_pread(g_open_wadz, dst, n, at) == n;
+    return !std::fseek(g_open_wad, long(at), SEEK_SET) && std::fread(dst, 1, n, g_open_wad) == n;
+}
 thread_local unsigned g_shader_bytes_last = 99; /* the slot returned last: never the next one written (A205: a VS found in the ring,
                                      * then its PS read over it before the copy: 28 programs of 2000 translated wrong) */
 const ShaderBytes* ReadShaderBytes(u64 code_hash, const std::string& wad, size_t offset) {
     for (unsigned i = 0; i < 4; i++)
         if (g_shader_bytes[i].hash == code_hash && !g_shader_bytes[i].data.empty()) return g_shader_bytes_last = i, &g_shader_bytes[i];
     if (g_open_wad_name != wad) {
+        wadz_free(g_open_wadz);
+        g_open_wadz = nullptr;
         if (g_open_wad) std::fclose(g_open_wad);
         g_open_wad = std::fopen((g_wad_dir + "/" + wad).c_str(), "rb");
+        if (g_open_wad) g_open_wadz = wadz_attach(g_open_wad);
         g_open_wad_name = wad;
     }
     if (!g_open_wad) return nullptr;
@@ -236,15 +265,14 @@ const ShaderBytes* ReadShaderBytes(u64 code_hash, const std::string& wad, size_t
     b.first = offset >= 0x1000 ? offset - 0x1000 : 0;
     /* the code's length is in its second word: the header part and 16 bytes of code first */
     b.data.assign(offset - b.first + 16, 0);
-    std::fseek(g_open_wad, long(b.first), SEEK_SET);
-    if (std::fread(b.data.data(), 1, b.data.size(), g_open_wad) != b.data.size()) return b.data.clear(), b.hash = 0, nullptr;
+    if (!ReadOpenWad(b.data.data(), b.data.size(), b.first)) return b.data.clear(), b.hash = 0, nullptr;
     u32 words;
     std::memcpy(&words, b.data.data() + (offset - b.first) + 4, 4);
     const size_t end = offset + (u64(words) + 1) * 8 + 28;
     if (end - offset > (8u << 20)) return b.data.clear(), b.hash = 0, nullptr;
     const size_t have = b.data.size();
     b.data.resize(end - b.first);
-    if (std::fread(b.data.data() + have, 1, b.data.size() - have, g_open_wad) != b.data.size() - have) return b.data.clear(), b.hash = 0, nullptr;
+    if (!ReadOpenWad(b.data.data() + have, b.data.size() - have, b.first + have)) return b.data.clear(), b.hash = 0, nullptr;
     return &b;
 }
 #endif
@@ -2489,6 +2517,9 @@ int ConsolePreload(const std::string& wads, const std::string& recipes, const st
         pthread_create(&pool[size_t(i)], &attr, [](void* p) -> void* {
             auto* st = static_cast<Start*>(p);
             (*st->fn)(st->core);
+#ifdef GOW3_AOT_CONSOLE_IO
+            CloseOpenWad();
+#endif
             return nullptr;
         }, &starts[size_t(i)]);
         pthread_attr_destroy(&attr);

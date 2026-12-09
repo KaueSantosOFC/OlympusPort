@@ -32,6 +32,7 @@ próprias licenças; o texto de cada uma está na pasta do componente.
 | [magic_enum](https://github.com/Neargye/magic_enum) | `third_party/magic_enum` | MIT |
 | [rpmalloc](https://github.com/mjansson/rpmalloc) (adaptado ao Switch) | `switch/source/precomp/rpmalloc_nx.*` | domínio público / MIT |
 | [xxHash](https://github.com/Cyan4973/xxHash) | `tools/aot/include*/xxhash.h` | BSD-2-Clause |
+| [LZ4](https://github.com/lz4/lz4) 1.10.0 (só a biblioteca: `lz4.c`, `lz4hc.c`; o NRO usa a `liblz4` dos portlibs do devkitPro) | `third_party/lz4` | BSD-2-Clause |
 
 `switch/gpulib/shim/xbyak/` não é o [Xbyak](https://github.com/herumi/xbyak): é um substituto nosso com a mesma
 interface, que grava as chamadas como bytecode para o walker de SRT do shadPS4 rodar no ARM.

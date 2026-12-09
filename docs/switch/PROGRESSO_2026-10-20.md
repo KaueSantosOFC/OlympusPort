@@ -5117,3 +5117,37 @@ sessao compara.
   (ui_notice_show em ui_choice.c, um painel de 760x150 com a fonte do sistema, desenhado pelo DrawPanelOverlay).
   sdmc:/switch/gow3/simular_sem_bonus faz os bonus faltarem sem apagar nada. No console (Tesouros > Videos >
   "A criacao de God of War III"): o aviso aparece, o jogo continua no menu a 60 FPS e responde; de novo na 2a vez.
+
+## 2026-12-08 — A306: WADs compactados com LZ4 (feitos no PC, na etapa jogo do gerador)
+
+- Formato (switch/include/wadz.h, switch/source/wadz.c): o mesmo nome de arquivo, cabecalho "G3WADZ01" de 64 bytes
+  (bloco de 64 KB, tamanho original, numero de blocos, FNV-1a 64 do original em palavras de 8 bytes), um u32 com o
+  tamanho guardado de cada bloco e os blocos em LZ4HC nivel 6 (um bloco que nao encolhe fica cru). O leitor le em
+  lotes de ate 4 MB guardados, descompacta os blocos inteiros direto no destino e guarda um bloco de cache para as
+  pontas. O jogo le os WADs em pedacos de 512 KB em sequencia.
+- Leitura: hle_file.c (open "rb" de um .WAD tenta wadz_attach; read/lseek/fstat/stat usam o tamanho original) e a
+  ferramenta do [Y] (tools/aot/aot_main.cpp: Map e ReadShaderBytes). WADs compactados e originais funcionam juntos.
+- Primeiro teste no console com um [X] no launcher que compactava no SD: 6 WADs (os do menu e da primeira fase),
+  184 MB -> 84 MB em 12 s, e o jogo leu todos do menu ao gameplay sem nenhum erro no log.
+- Pedido do usuario: compactar nao e coisa do console, e da hora de gerar o NRO. O [X] saiu do launcher (main.c igual
+  ao de antes) e a compactacao foi para a etapa nova `jogo` do scripts/pacote.py (a ultima, depois de pacote): monta
+  out/jogo_sd/switch/gow3/game/CUSA01623 com a base e a atualizacao juntas, sem os videos bonus (A304) e com os WADs
+  compactados por tools/wadz/wadz_pack.c (todas as threads; cada WAD e gravado como .tmp, lido de volta e conferido
+  com o hash antes do rename). Rodar de novo so refaz o que mudou (data e tamanho; o tamanho original no cabecalho dos
+  WADs). gerar.py: --jogo-em <pasta> (pode ser o proprio cartao), --sem-jogo, --com-bonus; na janela, duas caixas.
+  O LZ4 da ferramenta do PC e o 1.10.0 vendorizado em third_party/lz4 (so lz4.c/lz4hc.c); o NRO usa a liblz4 1.9.3
+  dos portlibs, que a imagem de build ja tem. wadz_compress/wadz_verify so existem fora do __SWITCH__.
+- PC, todos os WADs da dump: 23,08 GB -> 14,68 GB (63,6%) em 8 min, 0 erros. A dump inteira tem 50,9 GB; sem os bonus
+  (16,4 GB) e com os WADs compactados, ~26 GB (24 GiB, o "24 GB em vez de 48" dos READMEs).
+- A306b (2d23ec02): o NRO sem o [X], instalado. O SD do usuario ficou com os 6 WADs do teste compactados (um NRO
+  anterior ao A306 nao le esses 6).
+- Etapa jogo de ponta a ponta (gerar.py com a dump, --jogo-em no disco de trabalho, 6 threads): 14,6 min, 5809
+  arquivos copiados e 410 WADs compactados, 0 erros, 26,1 GB; sem nenhum .BSF/.XVAG bonus (os BONUS*.TXT pequenos
+  ficam) e sem .tmp. Rodar de novo: "0 arquivos a copiar, 0 WADs a compactar" em 47 s.
+- [Y] no PC (`gow3_aot paralelo`, com o leitor de verdade ligado) sobre essa pasta e sobre a dump original: a
+  varredura saiu identica byte a byte (contrato.tsv, hashmap.tsv, lines.tsv, pairs.tsv: 408 WADs, 1265579 registros,
+  91070 programas) e os 27944 shaders lidos como o ReadShaderBytes le (0x1000 antes, duas leituras) sao iguais nos
+  dois tipos de WAD. O total final variou (79803 x 79732 programas; o ASan com os originais deu 79789) por uma coisa
+  antiga da ferramenta, nao dos WADs: o registro do cache (r.spec, a chave do "repetidos") leva ponteiros do processo
+  (bytes 0x7f.. que mudam com o ASLR a cada execucao), entao a deduplicacao por bloco muda de uma rodada para outra.
+  Primeiro teste errado: a pasta de WADs sem o eboot.bin tres niveis acima (a ferramenta acha o contrato por ele).

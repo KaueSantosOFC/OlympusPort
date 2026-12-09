@@ -36,8 +36,8 @@ The full list (in Portuguese) is in [docs/switch/PENDENCIAS_2026-12-03.md](docs/
   - [Python 3](https://www.python.org/downloads/) (on Windows, tick "Add python.exe to PATH" in the installer);
   - [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [Podman](https://podman.io) (on Linux, the
     `podman` or `docker` package).
-  - About 8 GB free for the build, plus room for the game on the SD card (about 48 GB, or about
-    32 GB without the bonus videos).
+  - About 8 GB free for the build and about 24 GB for the game prepared for the SD card (`out/jogo_sd`); on the
+    card it takes the same 24 GB.
 
 Everything else (devkitPro, the compilers, Python packages) comes inside the build container, which is set up on the
 first run.
@@ -74,7 +74,9 @@ CUSA01623/
 4. Choose your dump folder. The check panel shows what was found; fix anything marked ✗.
 5. Optionally choose GOW3rehooked's `recipes-hash2-aes.bin` (see [Shaders](#shaders)).
 6. Click **Build package**. The first time takes 10 to 20 minutes (the build image is downloaded and set up); later
-   builds take about 5 minutes. The package ends up in `out/pacote`.
+   builds take about 5 minutes. The package ends up in `out/pacote`. With **Prepare the game for the SD card** ticked
+   (the default), the game ready for the card ends up in `out/jogo_sd`: 10 to 20 more minutes the first time (the
+   WADs are compressed), and only what changed after that.
 
 ### From the command line
 
@@ -83,10 +85,13 @@ CUSA01623/
 gerar.bat C:\dumps\CUSA01623                     # Windows
 ./gerar.sh /path/to/CUSA01623 --atualizacao /path/to/CUSA01623-patch   # update in a folder apart
 ./gerar.sh --de nro                              # rebuild only the NRO and the package
+./gerar.sh /path/to/CUSA01623 --jogo-em /path/to/sdcard   # the game straight onto the SD card
+./gerar.sh /path/to/CUSA01623 --com-bonus        # with the bonus videos (16 GB more)
+./gerar.sh /path/to/CUSA01623 --sem-jogo         # only the package; you copy the dump yourself
 ```
 
 `python3 gerar.py --help` and `./gerar.sh --help` list every option. Steps, in order (`scripts/pacote.py`; their
-names for `--de`/`--ate` are `imagem`, `codigo`, `uam`, `gpulib`, `nro`, `pacote`):
+names for `--de`/`--ate` are `imagem`, `codigo`, `uam`, `gpulib`, `nro`, `pacote`, `jogo`):
 
 1. **image:** `scripts/prepare.py` and `scripts/link_modules.py` link the executable with the modules the game ships
    (`out/boot-linked.bin`).
@@ -95,18 +100,23 @@ names for `--de`/`--ate` are `imagem`, `codigo`, `uam`, `gpulib`, `nro`, `pacote
    `pshufb_tbl`.
 3. **UAM**, **gpulib** and **NRO:** the console's shader compiler, the shader translation library and the NRO.
 4. **package:** `out/pacote`, what goes on the SD card, with README.txt.
+5. **game:** `out/jogo_sd`, the dump ready for the card: base and update merged, without the bonus videos (the
+   behind-the-scenes videos of the main menu) and with the WADs compressed with LZ4 (`tools/wadz/wadz_pack.c`, in
+   the format `switch/source/wadz.c` reads; each WAD is checked after it is compressed). 23 GB of WADs become about
+   15 GB, and the console reads both kinds.
 
 The dump and the generated code are checked against the tested build (`scripts/referencia.json`): with the same dump
 the code comes out identical to the one that was tested. On Windows and macOS the build runs inside a container
-volume (a folder shared with the container is slow there) and only the package is copied back.
+volume (a folder shared with the container is slow there) and only the package is copied back; the game is written
+straight to `out/jogo_sd`.
 
 ## Installing on the Switch
 
 1. Copy the `switch` folder from `out/pacote` to the root of the SD card.
-2. Copy your dump to `sdmc:/switch/gow3/game/CUSA01623/` (base and update apart: copy the base, then the update over
-   it). The bonus videos (the behind-the-scenes videos of the main menu) may be left out: without
-   `EXEC/CINEMATICS/BONUS*.BSF` and `EXEC/SOUNDS/STREAMS_PS4/CINEMATICS/BONUS*.XVAG` the game takes about 32 GB instead
-   of 48 GB. Picking a video that is not on the card shows a notice and the game stays in the menu.
+2. Copy the `switch` folder from `out/jogo_sd` to the root of the SD card: it is the game (about 24 GB). Without the
+   bonus videos, picking one shows a notice and the game stays in the menu. Built with `--sem-jogo`: copy your dump
+   to `sdmc:/switch/gow3/game/CUSA01623/` (base and update apart: copy the base, then the update over it); the game
+   reads both compressed and plain WADs.
 3. In Sphaira, create a forwarder of `sdmc:/switch/gow3/gow3_switch.nro` with the **39-bit address space** and
    **4 CPU cores**, and always start the game from it.
 

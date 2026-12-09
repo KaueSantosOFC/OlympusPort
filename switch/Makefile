@@ -91,7 +91,7 @@ else
 DEKO3D_LIB	:=	-ldeko3d
 endif
 # UAM (deko3d shader compiler) as one object exporting only gow3_uam_* (tools/uam_build/build_switch.py)
-LIBS		:=	$(TOPDIR)/gpulib/build/libgow3shader.a $(TOPDIR)/../out/uam_switch/gow3_uam.o $(DEKO3D_LIB) -lglad -lEGL -lglapi -ldrm_nouveau -lavcodec -lswscale -lswresample -lavutil -ldav1d -lfreetype -lharfbuzz -lfreetype -lpng -lbz2 -lz -lnx -lstdc++ -lm
+LIBS		:=	$(TOPDIR)/gpulib/build/libgow3shader.a $(TOPDIR)/../out/uam_switch/gow3_uam.o $(DEKO3D_LIB) -lglad -lEGL -lglapi -ldrm_nouveau -lavcodec -lswscale -lswresample -lavutil -ldav1d -lfreetype -lharfbuzz -lfreetype -lpng -lbz2 -llz4 -lz -lnx -lstdc++ -lm
 
 #---------------------------------------------------------------------------------
 LIBDIRS		:=	$(PORTLIBS) $(LIBNX)

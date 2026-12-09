@@ -11,6 +11,7 @@
 #include <thread>
 #include <deko3d.h>
 #include "gow3_dk_sys.h"
+#include "../../switch/include/wadz.h"
 #include "gow3_texture_decode.h"
 #include "../../switch/include/gow3_settings.h"
 
@@ -66,6 +67,12 @@ const uint32_t* ui_notice_panel_lock(uint32_t* version) {
     return nullptr;
 }
 void ui_notice_panel_unlock(void) {}
+/* compressed WADs (A306, switch/source/wadz.c, which needs LZ4): the PC tools read the dump's plain WADs. Weak: a
+ * test build links the real wadz.c (and LZ4) over them */
+__attribute__((weak)) WadZ* wadz_attach(FILE*) { return nullptr; }
+__attribute__((weak)) void wadz_free(WadZ*) {}
+__attribute__((weak)) uint64_t wadz_size(const WadZ*) { return 0; }
+__attribute__((weak)) size_t wadz_pread(WadZ*, void*, size_t, uint64_t) { return 0; }
 /* the player's settings (switch/source/settings.c, A215): the defaults */
 Gow3Settings g_settings = {GOW3_DEFAULT_LINES, GOW3_DEFAULT_FPS_CAP, GOW3_DEFAULT_CPU_MHZ, GOW3_DEFAULT_GPU_MHZ, GOW3_DEFAULT_MEM_MHZ, 1, 1, 0, 0};
 /* the cutscene counter (switch/source/hle_file.c, A229) */

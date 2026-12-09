@@ -8,12 +8,16 @@
         --receitas <file>     GOW3rehooked's recipes-hash2-aes.bin, copied into the package
         --volume / --pasta    build inside a container volume (default on Windows and macOS, where the folder
                               shared with the container is slow) / in this folder (default on Linux)
+        --jogo-em <dir>       where the game for the SD card goes (default out/jogo_sd; the SD card itself works)
+        --sem-jogo            only the package: copy your dump to the SD card yourself
+        --com-bonus           keep the bonus videos (16 GB more)
         --idioma pt|en|es     the language of the messages (default: the system's)
-        anything else goes to scripts/pacote.py (--de, --ate, --jobs, --limpo; see its --help)
+        anything else goes to scripts/pacote.py (--de, --ate, --jobs, --limpo, --wads-originais; see its --help)
 
 It needs Podman or Docker (on Windows and macOS, Docker Desktop or Podman Desktop) and Python 3 with only its
 standard library (tkinter for the window). Every build step runs in the container of tools/container/Containerfile,
-built on the first run. The package ends up in out/pacote.
+built on the first run. The package ends up in out/pacote; the game for the SD card in out/jogo_sd (the WADs
+compressed, without the bonus videos: about 24 GB instead of 48).
 """
 import hashlib, locale, os, platform, queue, shlex, shutil, subprocess, sys, threading
 from pathlib import Path
@@ -23,7 +27,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import prepare  # noqa: E402  (standard library only: the SELF and param.sfo readers)
 
 TITLE, APP_VER, TESTED_WADS = 'CUSA01623', '01.02', 410
-STEPS = ['imagem', 'codigo', 'uam', 'gpulib', 'nro', 'pacote']
+STEPS = ['imagem', 'codigo', 'uam', 'gpulib', 'nro', 'pacote', 'jogo']
 VOLUME = 'olympusport-w'
 OK, WARN, ERROR = '✓', '!', '✗'
 
@@ -34,7 +38,7 @@ TEXTS = {
         'choose': 'Escolher…', 'generate': 'Gerar pacote', 'open': 'Abrir pasta do pacote', 'check': 'Verificação',
         'pick_dump': 'Escolha a pasta da sua dump do God of War III Remastered.',
         'steps': {'imagem': 'imagem', 'codigo': 'código', 'uam': 'UAM', 'gpulib': 'gpulib', 'nro': 'NRO',
-                  'pacote': 'pacote'},
+                  'pacote': 'pacote', 'jogo': 'jogo'},
         'not_dir': 'A pasta não existe.',
         'pkg': 'Esta pasta tem arquivos .pkg: extraia o jogo do PKG primeiro (a pasta com eboot.bin, sce_sys e EXEC).',
         'no_game': 'Não achei o jogo aqui: escolha a pasta que tem eboot.bin, sce_module, sce_sys e EXEC.',
@@ -62,6 +66,9 @@ TEXTS = {
         'building_image': 'Montando a imagem de build (só na primeira vez, alguns minutos)…',
         'syncing': 'Copiando os fontes para o volume {vol}…',
         'done': 'Pronto! O pacote está em {path}. Leia o LEIA-ME.txt.',
+        'done_game': 'O jogo para o cartão SD está em {path}: copie a pasta "switch" de lá para a raiz do cartão.',
+        'game_opt': 'Preparar o jogo para o cartão SD (WADs compactados: ~24 GB em vez de 48)',
+        'bonus_opt': 'Manter os vídeos bônus (16 GB a mais)',
         'failed': 'Falhou. O log completo está em out/gerar.log.',
         'no_tk': 'Sem tkinter para a janela: rode "python3 gerar.py <pasta da dump>" ou instale o tkinter.',
     },
@@ -71,7 +78,7 @@ TEXTS = {
         'choose': 'Choose…', 'generate': 'Build package', 'open': 'Open package folder', 'check': 'Check',
         'pick_dump': 'Choose the folder of your God of War III Remastered dump.',
         'steps': {'imagem': 'image', 'codigo': 'code', 'uam': 'UAM', 'gpulib': 'gpulib', 'nro': 'NRO',
-                  'pacote': 'package'},
+                  'pacote': 'package', 'jogo': 'game'},
         'not_dir': 'The folder does not exist.',
         'pkg': 'This folder has .pkg files: extract the game from the PKG first (the folder with eboot.bin, sce_sys '
                'and EXEC).',
@@ -100,6 +107,9 @@ TEXTS = {
         'building_image': 'Building the build image (first time only, a few minutes)…',
         'syncing': 'Copying the sources to the volume {vol}…',
         'done': 'Done! The package is in {path}. Read README.txt.',
+        'done_game': 'The game for the SD card is in {path}: copy the "switch" folder from there to the card\'s root.',
+        'game_opt': 'Prepare the game for the SD card (compressed WADs: ~24 GB instead of 48)',
+        'bonus_opt': 'Keep the bonus videos (16 GB more)',
         'failed': 'Failed. The full log is in out/gerar.log.',
         'no_tk': 'No tkinter for the window: run "python3 gerar.py <dump folder>" or install tkinter.',
     },
@@ -110,7 +120,7 @@ TEXTS = {
         'choose': 'Elegir…', 'generate': 'Generar paquete', 'open': 'Abrir carpeta del paquete', 'check': 'Verificación',
         'pick_dump': 'Elige la carpeta de tu dump de God of War III Remastered.',
         'steps': {'imagem': 'imagen', 'codigo': 'código', 'uam': 'UAM', 'gpulib': 'gpulib', 'nro': 'NRO',
-                  'pacote': 'paquete'},
+                  'pacote': 'paquete', 'jogo': 'juego'},
         'not_dir': 'La carpeta no existe.',
         'pkg': 'Esta carpeta tiene archivos .pkg: extrae primero el juego del PKG (la carpeta con eboot.bin, sce_sys '
                'y EXEC).',
@@ -141,6 +151,10 @@ TEXTS = {
         'building_image': 'Creando la imagen de compilación (solo la primera vez, unos minutos)…',
         'syncing': 'Copiando las fuentes al volumen {vol}…',
         'done': '¡Listo! El paquete está en {path}. Lee LEAME.txt.',
+        'done_game': 'El juego para la tarjeta SD está en {path}: copia la carpeta "switch" de allí a la raíz de la '
+                     'tarjeta.',
+        'game_opt': 'Preparar el juego para la tarjeta SD (WAD comprimidos: ~24 GB en vez de 48)',
+        'bonus_opt': 'Conservar los vídeos extra (16 GB más)',
         'failed': 'Falló. El log completo está en out/gerar.log.',
         'no_tk': 'Sin tkinter para la ventana: ejecuta "python3 gerar.py <carpeta del dump>" o instala tkinter.',
     },
@@ -284,9 +298,11 @@ def stream(cmd, out):
     return p.wait()
 
 
-def build(game, update, recipes, extra, out, volume=None):
+def build(game, update, recipes, extra, out, volume=None, game_out=None):
     """The whole build in the container; the exit code. out() gets every line. With no game, only pacote.py's
-    options (--de nro, --help...): the later steps over the build already made (in the volume, there)."""
+    options (--de nro, --help...): the later steps over the build already made (in the volume, there). game_out:
+    the folder for the game for the SD card (step jogo), out/jogo_sd by default; bound to the container as it is,
+    also in a volume (big files, written once)."""
     ct = engine()
     if not ct:
         out(t('no_engine'))
@@ -308,6 +324,11 @@ def build(game, update, recipes, extra, out, volume=None):
     (ROOT / 'out').mkdir(exist_ok=True)
     args = (['/dump'] + (['--atualizacao', '/atualizacao'] if update else []) if game else []) + list(extra)
     mounts = (bind(game, '/dump', True) if game else []) + (bind(update, '/atualizacao', True) if update else [])
+    if game and '--sem-jogo' not in extra:
+        game_out = Path(game_out) if game_out else ROOT / 'out/jogo_sd'
+        game_out.mkdir(parents=True, exist_ok=True)
+        mounts += bind(game_out.resolve(), '/jogo_sd')
+        args += ['--jogo-em', '/jogo_sd']
     if recipes:
         shutil.copyfile(recipes, ROOT / 'out/receitas.bin')
     if not volume:
@@ -339,13 +360,15 @@ def open_folder(path):
 # ---- command line -------------------------------------------------------------------------------------------------
 
 def cli(argv):
-    dump, update, recipes, volume, extra = None, None, None, None, []
+    dump, update, recipes, volume, game_out, extra = None, None, None, None, None, []
     it = iter(argv)
     for a in it:
         if a == '--atualizacao':
             update = next(it)
         elif a == '--receitas':
             recipes = next(it)
+        elif a == '--jogo-em':
+            game_out = next(it)
         elif a in ('--volume', '--pasta'):
             volume = a == '--volume'
         elif a in ('--de', '--ate', '--jobs'):
@@ -363,10 +386,12 @@ def cli(argv):
         if not ok:
             print(t('not_ready'))
             return 1
-    rc = build(game, update, recipes, extra, lambda line: print(line, flush=True), volume)
-    last = extra[extra.index('--ate') + 1] if '--ate' in extra[:-1] else 'pacote'
-    if rc or last == 'pacote':
+    rc = build(game, update, recipes, extra, lambda line: print(line, flush=True), volume, game_out)
+    last = extra[extra.index('--ate') + 1] if '--ate' in extra[:-1] else STEPS[-1]
+    if rc or last in ('pacote', 'jogo'):
         print(t('done', path=ROOT / 'out/pacote') if rc == 0 else t('failed'))
+    if rc == 0 and game and last == 'jogo' and '--sem-jogo' not in extra:
+        print(t('done_game', path=Path(game_out or ROOT / 'out/jogo_sd').resolve()))
     return rc
 
 
@@ -407,23 +432,29 @@ def window():
     for tag, color in ((OK, '#1a7f37'), (WARN, '#9a6700'), (ERROR, '#cf222e')):
         report.tag_configure(tag, foreground=color)
 
+    v_game, v_bonus = tk.BooleanVar(value=True), tk.BooleanVar(value=False)
+    opts = ttk.Frame(frm)
+    opts.grid(row=4, column=0, columnspan=3, sticky='w', pady=(0, 6))
+    ttk.Checkbutton(opts, text=t('game_opt'), variable=v_game).pack(anchor='w')
+    ttk.Checkbutton(opts, text=t('bonus_opt'), variable=v_bonus).pack(anchor='w', padx=(20, 0))
+
     steps = ttk.Frame(frm)
-    steps.grid(row=4, column=0, columnspan=3, sticky='w')
+    steps.grid(row=5, column=0, columnspan=3, sticky='w')
     step_labels = {}
     for i, s in enumerate(STEPS):
         step_labels[s] = ttk.Label(steps, text='○ ' + t('steps')[s], width=12)
         step_labels[s].grid(row=0, column=i, padx=2)
 
     buttons = ttk.Frame(frm)
-    buttons.grid(row=5, column=0, columnspan=3, sticky='w', pady=8)
+    buttons.grid(row=6, column=0, columnspan=3, sticky='w', pady=8)
     b_gen = ttk.Button(buttons, text=t('generate'), state='disabled')
     b_gen.pack(side='left')
     b_open = ttk.Button(buttons, text=t('open'), state='disabled', command=lambda: open_folder(ROOT / 'out/pacote'))
     b_open.pack(side='left', padx=8)
 
     log = scrolledtext.ScrolledText(frm, height=14, font='TkFixedFont')
-    log.grid(row=6, column=0, columnspan=3, sticky='nsew')
-    frm.rowconfigure(6, weight=1)
+    log.grid(row=7, column=0, columnspan=3, sticky='nsew')
+    frm.rowconfigure(7, weight=1)
 
     def show(lines, ok):
         report.configure(state='normal')
@@ -452,9 +483,11 @@ def window():
         for s in STEPS:
             step_labels[s].configure(text='○ ' + t('steps')[s])
         recipes = v_recipes.get().strip() or None
+        extra = (['--com-bonus'] if v_bonus.get() else []) if v_game.get() else ['--sem-jogo']
+        state['with_game'] = v_game.get()
 
         def work():
-            rc = build(state['game'], state['update'], recipes, [], lines_q.put)
+            rc = build(state['game'], state['update'], recipes, extra, lines_q.put)
             lines_q.put(('FIM', rc))
         threading.Thread(target=work, daemon=True).start()
 
@@ -470,6 +503,8 @@ def window():
                     if current['step']:
                         step_labels[current['step']].configure(text=('✓ ' if rc == 0 else '✗ ') + t('steps')[current['step']])
                     log.insert('end', '\n' + (t('done', path=ROOT / 'out/pacote') if rc == 0 else t('failed')) + '\n')
+                    if rc == 0 and state.get('with_game'):
+                        log.insert('end', t('done_game', path=(ROOT / 'out/jogo_sd').resolve()) + '\n')
                     state['running'] = False
                     b_gen.configure(state='normal')
                     if rc == 0:
@@ -503,12 +538,16 @@ HELP = {
         --receitas <arquivo>  o recipes-hash2-aes.bin do GOW3rehooked, copiado para o pacote
         --volume / --pasta    build dentro de um volume do contêiner (padrão no Windows e no macOS, onde a pasta
                               compartilhada com o contêiner é lenta) / nesta pasta (padrão no Linux)
+        --jogo-em <pasta>     onde fica o jogo para o cartão SD (padrão out/jogo_sd; pode ser o próprio cartão)
+        --sem-jogo            só o pacote: você copia a sua dump para o cartão SD
+        --com-bonus           mantém os vídeos bônus (16 GB a mais)
         --idioma pt|en|es     o idioma das mensagens (padrão: o do sistema)
-        o resto vai para scripts/pacote.py (--de, --ate, --jobs, --limpo; veja o --help dele)
+        o resto vai para scripts/pacote.py (--de, --ate, --jobs, --limpo, --wads-originais; veja o --help dele)
 
 Precisa do Podman ou do Docker (no Windows e no macOS, Docker Desktop ou Podman Desktop) e do Python 3 só com a
 biblioteca padrão (tkinter para a janela). Cada etapa do build roda no contêiner de tools/container/Containerfile,
-montado na primeira vez. O pacote fica em out/pacote.
+montado na primeira vez. O pacote fica em out/pacote; o jogo para o cartão SD em out/jogo_sd (os WADs
+compactados, sem os vídeos bônus: uns 24 GB em vez de 48).
 """,
     'es': """Generador de OlympusPort: de tu dump de PS4 al paquete de Switch, en Linux, Windows o macOS.
 
@@ -519,12 +558,17 @@ montado na primeira vez. O pacote fica em out/pacote.
         --receitas <archivo>  el recipes-hash2-aes.bin de GOW3rehooked, copiado al paquete
         --volume / --pasta    compilar dentro de un volumen del contenedor (por defecto en Windows y macOS, donde la
                               carpeta compartida con el contenedor es lenta) / en esta carpeta (por defecto en Linux)
+        --jogo-em <dir>       dónde va el juego para la tarjeta SD (por defecto out/jogo_sd; sirve la propia
+                              tarjeta)
+        --sem-jogo            solo el paquete: copias tu dump a la tarjeta SD
+        --com-bonus           conserva los vídeos extra (16 GB más)
         --idioma pt|en|es     el idioma de los mensajes (por defecto: el del sistema)
-        lo demás va a scripts/pacote.py (--de, --ate, --jobs, --limpo; ver su --help)
+        lo demás va a scripts/pacote.py (--de, --ate, --jobs, --limpo, --wads-originais; ver su --help)
 
 Necesita Podman o Docker (en Windows y macOS, Docker Desktop o Podman Desktop) y Python 3 solo con su biblioteca
 estándar (tkinter para la ventana). Cada paso de la compilación corre en el contenedor de
-tools/container/Containerfile, preparado la primera vez. El paquete queda en out/pacote.
+tools/container/Containerfile, preparado la primera vez. El paquete queda en out/pacote; el juego para la
+tarjeta SD en out/jogo_sd (los WAD comprimidos, sin los vídeos extra: unos 24 GB en vez de 48).
 """,
 }
 

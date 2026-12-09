@@ -38,8 +38,8 @@ A lista completa está em [docs/switch/PENDENCIAS_2026-12-03.md](docs/switch/PEN
   - [Python 3](https://www.python.org/downloads/) (no Windows, marque "Add python.exe to PATH" no instalador);
   - [Docker Desktop](https://www.docker.com/products/docker-desktop/) ou [Podman](https://podman.io) (no Linux, o
     pacote `podman` ou `docker`).
-  - Uns 8 GB livres para o build, mais o espaço do jogo no cartão SD (uns 48 GB, ou uns 32 GB
-    sem os vídeos bônus).
+  - Uns 8 GB livres para o build e uns 24 GB para o jogo preparado para o cartão SD (`out/jogo_sd`); no cartão
+    ele ocupa os mesmos 24 GB.
 
 Todo o resto (devkitPro, compiladores, pacotes de Python) vem dentro do contêiner de build, montado na primeira vez.
 
@@ -77,7 +77,9 @@ CUSA01623/
 4. Escolha a pasta da sua dump. O painel de verificação mostra o que foi encontrado; corrija o que estiver com ✗.
 5. Se quiser, escolha o `recipes-hash2-aes.bin` do GOW3rehooked (veja [Shaders](#shaders)).
 6. Clique em **Gerar pacote**. A primeira vez leva de 10 a 20 minutos (a imagem de build é baixada e montada); as
-   seguintes, uns 5 minutos. O pacote fica em `out/pacote`.
+   seguintes, uns 5 minutos. O pacote fica em `out/pacote`. Com **Preparar o jogo para o cartão SD** marcado (o
+   padrão), o jogo pronto para o cartão fica em `out/jogo_sd`: mais uns 10 a 20 minutos na primeira vez (os WADs são
+   compactados), e só o que mudou nas seguintes.
 
 ### Pela linha de comando
 
@@ -86,9 +88,13 @@ CUSA01623/
 gerar.bat C:\dumps\CUSA01623                     # Windows
 ./gerar.sh /caminho/da/CUSA01623 --atualizacao /caminho/da/CUSA01623-patch   # atualização separada
 ./gerar.sh --de nro                              # refaz só o NRO e o pacote
+./gerar.sh /caminho/da/CUSA01623 --jogo-em /caminho/do/cartao   # o jogo direto no cartão SD
+./gerar.sh /caminho/da/CUSA01623 --com-bonus     # com os vídeos bônus (16 GB a mais)
+./gerar.sh /caminho/da/CUSA01623 --sem-jogo      # só o pacote; a dump você copia
 ```
 
-`python3 gerar.py --help` e `./gerar.sh --help` listam todas as opções. As etapas, em ordem (`scripts/pacote.py`):
+`python3 gerar.py --help` e `./gerar.sh --help` listam todas as opções. As etapas, em ordem (`scripts/pacote.py`;
+os nomes para `--de`/`--ate` são `imagem`, `codigo`, `uam`, `gpulib`, `nro`, `pacote`, `jogo`):
 
 1. **imagem:** `scripts/prepare.py` e `scripts/link_modules.py` ligam o executável aos módulos que vêm com o jogo
    (`out/boot-linked.bin`).
@@ -97,18 +103,22 @@ gerar.bat C:\dumps\CUSA01623                     # Windows
    `pshufb_tbl`.
 3. **UAM**, **gpulib** e **NRO:** o compilador de shaders do console, a biblioteca de tradução de shaders e o NRO.
 4. **pacote:** `out/pacote`, o que vai para o cartão SD, com o LEIA-ME.txt.
+5. **jogo:** `out/jogo_sd`, a dump pronta para o cartão: base e atualização juntas, sem os vídeos bônus (Tesouros >
+   Vídeos, os bastidores do jogo) e com os WADs compactados em LZ4 (`tools/wadz/wadz_pack.c`, no formato que
+   `switch/source/wadz.c` lê; cada WAD é conferido depois de compactado). 23 GB de WADs viram uns 15 GB, e o
+   console lê os dois tipos.
 
 A dump e o código gerado são conferidos com o build testado (`scripts/referencia.json`): com a mesma dump, o código
 sai idêntico ao que foi testado. No Windows e no macOS o build roda dentro de um volume do contêiner (lá, uma pasta
-compartilhada com o contêiner é lenta) e só o pacote volta para a pasta.
+compartilhada com o contêiner é lenta) e só o pacote volta para a pasta; o jogo é gravado direto em `out/jogo_sd`.
 
 ## Instalar no Switch
 
 1. Copie a pasta `switch` de `out/pacote` para a raiz do cartão SD.
-2. Copie a sua dump para `sdmc:/switch/gow3/game/CUSA01623/` (base e atualização separadas: copie a base e depois a
-   atualização por cima). Os vídeos bônus (Tesouros > Vídeos, os bastidores do jogo) podem ficar de fora: sem
-   `EXEC/CINEMATICS/BONUS*.BSF` e `EXEC/SOUNDS/STREAMS_PS4/CINEMATICS/BONUS*.XVAG` o jogo ocupa uns 32 GB em vez de
-   48 GB. Ao escolher um vídeo que não está no cartão, aparece um aviso e o jogo continua no menu.
+2. Copie a pasta `switch` de `out/jogo_sd` para a raiz do cartão SD: é o jogo (uns 24 GB). Sem os vídeos bônus,
+   escolher um deles mostra um aviso e o jogo continua no menu. Gerado com `--sem-jogo`: copie a sua dump para
+   `sdmc:/switch/gow3/game/CUSA01623/` (base e atualização separadas: copie a base e depois a atualização por cima);
+   o jogo lê os WADs compactados e os originais.
 3. No Sphaira, crie um forwarder de `sdmc:/switch/gow3/gow3_switch.nro` com **espaço de endereços de 39 bits** e
    **4 núcleos**, e abra o jogo sempre por ele.
 
