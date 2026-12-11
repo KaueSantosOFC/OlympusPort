@@ -25,7 +25,7 @@ Jugable, todavía en desarrollo. Problemas conocidos:
 - La cámara de la pelea con Poseidón a veces se aleja.
 - La música a veces se superpone al final de una pelea; chasquidos de audio ocasionales.
 
-La lista completa (en portugués) está en [docs/switch/PENDENCIAS_2026-12-03.md](docs/switch/PENDENCIAS_2026-12-03.md).
+La lista completa (en portugués) está en [docs/switch/PENDENCIAS.md](docs/switch/PENDENCIAS.md).
 
 ## Qué necesitas
 

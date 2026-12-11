@@ -25,7 +25,7 @@ Playable, still in development. Known issues:
 - The camera of the Poseidon fight sometimes drifts.
 - Music sometimes overlaps at the end of a fight; occasional audio pops.
 
-The full list (in Portuguese) is in [docs/switch/PENDENCIAS_2026-12-03.md](docs/switch/PENDENCIAS_2026-12-03.md).
+The full list (in Portuguese) is in [docs/switch/PENDENCIAS.md](docs/switch/PENDENCIAS.md).
 
 ## What you need
 

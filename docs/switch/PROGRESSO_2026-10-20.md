@@ -4589,7 +4589,7 @@ Detalhes em `docs/switch/DEKO3D.md`.
 ## 2026-12-03 — preditor de variantes: o contrato dos dados do jogo (A274)
 
 Pedido do usuario: areas novas injogaveis por compilacao de shader; "criar a solucao que nao existe", tudo gerado por
-script a partir da dump (nada do jogo distribuido). Pendencias reclassificadas em docs/switch/PENDENCIAS_2026-12-03.md.
+script a partir da dump (nada do jogo distribuido). Pendencias reclassificadas em docs/switch/PENDENCIAS_2026-12-03.md (hoje docs/switch/PENDENCIAS.md).
 
 - Diagnostico (livro do console 2026-12-03_jogo8, 3170 programas reais): 94,3% chave+spec no cache distribuido; 2,2%
   chave com outra spec; 3,4% PS que o livro de receitas do GOW3rehooked nunca viu (WADs: 27206 PS, receitas ~11400).
