@@ -11,7 +11,9 @@
  * every 60 frames gives back the chunks that stayed above the mark for the last 30 s (A276d; A276c waited 2 s, and
  * the next level's streaming mapped most of them again). gow3_pool_alloc_seen (f_0x1c8a90) counts allocations
  * made by another thread: one of those could write above the mark while a chunk is being unmapped, so giving back
- * then stops. Off: sdmc:/switch/gow3/devolver_off, or live_cmd "devolver 0".
+ * then stops. OFF by default (2026-12-11): a session with it on crashed loading OLY230 (2026-12-06, the game's memcpy
+ * into a chunk lazy_mem could not map again) and the tested setup since then has it off. On: sdmc:/switch/gow3/
+ * devolver_on, or live_cmd "devolver 1".
  *
  * The watchdog's report (gow3_pool_report) also measures, read-only, the engine's other free memory that stays
  * mapped: the free blocks of its two CPU heaps and the Video Arena's own free blocks outside the pool. */
@@ -71,7 +73,7 @@ void gow3_pool_trim(X64Ctx *ctx) {
     if (++s_frames % 60) return;
     if (g_gow3_pool_trim < 0) {
         struct stat st;
-        g_gow3_pool_trim = stat("sdmc:/switch/gow3/devolver_off", &st) != 0;
+        g_gow3_pool_trim = stat("sdmc:/switch/gow3/devolver_on", &st) == 0;
         lazy_mem_on_came_back(came_back);
     }
     s_img = ctx->image_base;

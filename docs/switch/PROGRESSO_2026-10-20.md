@@ -5151,3 +5151,12 @@ sessao compara.
   antiga da ferramenta, nao dos WADs: o registro do cache (r.spec, a chave do "repetidos") leva ponteiros do processo
   (bytes 0x7f.. que mudam com o ASLR a cada execucao), entao a deduplicacao por bloco muda de uma rodada para outra.
   Primeiro teste errado: a pasta de WADs sem o eboot.bin tres niveis acima (a ferramenta acha o contrato por ele).
+
+## 2026-12-11 — padroes do lancamento
+
+- Devolucao do pool de nivel (A276) DESLIGADA por padrao: com ela ligada o jogo caiu ao carregar o OLY230
+  (2026-12-06) e o console de testes roda sem ela desde entao. Liga com sdmc:/switch/gow3/devolver_on ou live_cmd
+  "devolver 1" (o arquivo devolver_off deixa de ser usado).
+- Ajudantes de compilacao (dk_burst, A258) com padrao 0: os da A258b congelaram o jogo ~27 s num teste de estresse e o
+  console de testes roda com 0 desde entao. sdmc:/switch/gow3/dk_burst 1 ou 2, ou live_cmd "burst N", ligam.
+- Nenhum dos dois muda o hash do tradutor: os caches de shader continuam valendo.

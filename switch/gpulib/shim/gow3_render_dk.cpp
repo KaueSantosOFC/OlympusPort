@@ -3151,8 +3151,8 @@ void CompileMain(void*) {
  * with objects missing. While g_burst_min or more wait, helpers on cores 0 and 2 run above the game's hosts (0x2B, the
  * hosts 0x2C) and take jobs from both queues: UAM first when no UAM compile runs (its Mesa keeps global state: one at a
  * time, g_uam_lock), else a translation. The game stalls a few seconds instead (the user's goal: a burst in <= 5 s).
- * sdmc:/switch/gow3/dk_burst N helpers (default 2, 0 off), live_cmd "burst N", "burstmin N" (default 3) */
-int g_burst_helpers = 2, g_burst_min = 3;
+ * sdmc:/switch/gow3/dk_burst N helpers (default 0 = off since 2026-12-11, up to 2), live_cmd "burst N", "burstmin N" (default 3) */
+int g_burst_helpers = 0, g_burst_min = 3;
 std::atomic<uint64_t> g_burst_jobs{0};
 bool BurstActive() { return g_burst_helpers > 0 && g_jobs_pending.load() >= g_burst_min; }
 void BurstMain(void* arg) {
@@ -10168,7 +10168,9 @@ extern "C" int gow3_dk_init(int window_width, int window_height) {
     };
     /* the defaults the beta was tested with (A249: they were files on the developer's SD card only) */
     g_texture_max_dim = read_number("tex_max_dim", 16, 2048, 512);
-    g_burst_helpers = int(read_number("dk_burst", 0, 2, 2)); /* A258 */
+    /* A258; 0 by default since 2026-12-11: A258b's helpers (0x2B, above the hosts) froze the game ~27 s in a stress
+     * test, and the tested setup has had them off since */
+    g_burst_helpers = int(read_number("dk_burst", 0, 2, 0));
     g_texture_budget = uint64_t(read_number("tex_budget_mb", 8, 512, 384)) << 20;
     Log("[deko3d] texturas do jogo: lado maximo " + std::to_string(g_texture_max_dim) + ", orcamento " +
         std::to_string(g_texture_budget >> 20) + " MB");
