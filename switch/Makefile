@@ -32,7 +32,7 @@ DATA		:=	data
 INCLUDES	:=	include ..
 
 APP_TITLE	:=	God of War III Remastered (Switch Lite)
-APP_AUTHOR	:=	gow3_nx
+APP_AUTHOR	:=	devkakau
 APP_VERSION	:=	0.1.0-alpha
 APP_TITLEID	:=	0100623001020000
 
