@@ -14,6 +14,9 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include "../include/ui_choice.h"
+#include "../include/gow3_settings.h"
+
+#define L(pt, en, es) gow3_tr(pt, en, es)
 
 extern FILE *g_gow3_log_file;
 void hle_pad_ui_focus(int on);
@@ -153,16 +156,18 @@ static void render_panel(void) {
     if (s_ui.top > 0) draw_text(s_panel, UI_PANEL_W - 60, 44, 22, COL(230, 180, 90), "\xe2\x96\xb2", UI_PANEL_W);
     if (s_ui.top + VISIBLE < s_ui.count) draw_text(s_panel, UI_PANEL_W - 60, UI_PANEL_H - 18, 22, COL(230, 180, 90), "\xe2\x96\xbc", UI_PANEL_W);
     char footer[96];
-    snprintf(footer, sizeof(footer), "B: confirmar     A: voltar     %d/%d", s_ui.focus + 1, s_ui.count);
+    snprintf(footer, sizeof(footer), L("B: confirmar     A: voltar     %d/%d", "B: confirm     A: back     %d/%d", "B: confirmar     A: volver     %d/%d"),
+             s_ui.focus + 1, s_ui.count);
     draw_text(s_panel, 28, UI_PANEL_H - 18, 18, COL(200, 190, 175), footer, UI_PANEL_W - 70);
     s_version++;
 }
 
+/* the game names its lists in English: shown in the launcher and menu language (2026-12-13) */
 static const char *translate(const char *s) {
-    if (!strcmp(s, "Save game")) return "Salvar jogo";
-    if (!strcmp(s, "Load game")) return "Carregar jogo";
-    if (!strcmp(s, "Delete save")) return "Apagar jogo salvo";
-    if (!strcmp(s, "New save")) return "Novo jogo salvo";
+    if (!strcmp(s, "Save game")) return L("Salvar jogo", "Save game", "Guardar partida");
+    if (!strcmp(s, "Load game")) return L("Carregar jogo", "Load game", "Cargar partida");
+    if (!strcmp(s, "Delete save")) return L("Apagar jogo salvo", "Delete save", "Borrar partida guardada");
+    if (!strcmp(s, "New save")) return L("Novo jogo salvo", "New save", "Nueva partida guardada");
     return s;
 }
 

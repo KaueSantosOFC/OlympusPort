@@ -45,6 +45,8 @@ CFLAGS		:=	-g -Wall -O2 -ffunction-sections \
 				$(ARCH) $(DEFINES)
 
 CFLAGS		+=	$(INCLUDE) -D__SWITCH__ -I$(PORTLIBS)/include/freetype2
+# the launcher's header (main.c)
+CFLAGS		+=	-DGOW3_VERSION=\"$(APP_VERSION)\"
 # x86 rounds every SSE multiply and add: no fused multiply-add in the recompiled code (with the
 # registers promoted to locals GCC fused ~11800 of them, and the menu camera came out wrong, log 144)
 CFLAGS		+=	-ffp-contract=off

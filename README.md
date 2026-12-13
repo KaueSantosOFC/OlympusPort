@@ -122,6 +122,18 @@ straight to `out/jogo_sd`.
 
 In game, **+** and **−** together open the options menu (resolution, FPS, clocks, overlay, cutscenes, diagnostics).
 
+### Start screen, clocks and language
+
+The start screen waits 30 seconds before it starts the game. **[A]** plays at once, **[Y]** pre-compiles the shaders,
+**[X]** changes the language and **[−]** changes the clock mode; the last two stop the countdown.
+
+- **Clock mode** (also on the menu's Clock tab, and it applies at once):
+  - **Project default** (recommended): the game sets CPU 1785, GPU 768 and memory 1600 MHz while it runs.
+  - **Manual**: the game leaves the clocks alone, so the ones from Horizon OC, sys-clk or the console apply. Pick it
+    to use your own overclock profile.
+- **Language**: Português, English, Español, or automatic (the console's language). It applies to the start screen
+  and the options menu; the game's own text follows the language in the game's Options.
+
 ### Shaders
 
 On the first start, **[Y]** on the start screen pre-compiles the whole game's shader cache on the console (about

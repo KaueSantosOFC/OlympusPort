@@ -27,13 +27,29 @@ typedef struct {
     int infinite_health; /* 0 off, 1 the player, 3 everyone (x64ctx.c g_cheat_health) */
     int depth_of_field;  /* the game's depth of field (A255; off changes the image only: its blurs are shared) */
     int bloom;           /* the game's bloom (A256, x64ctx.c g_gfx_bloom) */
+    int clock_mode;      /* GOW3_CLOCK_PROJECT: the game sets cpu/gpu/mem_mhz; GOW3_CLOCK_SYSTEM: never touched (an
+                          * overclock tool such as Horizon OC or sys-clk, or the console's own rates; 2026-12-13) */
+    int language;        /* the launcher's and the menus' language: GOW3_LANG_AUTO (the console's) or one below */
 } Gow3Settings;
+
+enum { GOW3_CLOCK_PROJECT = 0, GOW3_CLOCK_SYSTEM = 1 };
+enum { GOW3_LANG_AUTO = 0, GOW3_LANG_PT = 1, GOW3_LANG_EN = 2, GOW3_LANG_ES = 3, GOW3_LANG_COUNT = 4 };
 
 extern Gow3Settings g_settings;
 
 void gow3_settings_load(void);    /* main.c, before the renderer, the clocks and the pad start */
 int gow3_settings_save(void);     /* 1 written */
 void gow3_settings_defaults(Gow3Settings *s);
+
+/* The language in use (GOW3_LANG_PT/EN/ES; AUTO resolved from the console's language: Portuguese and Spanish of any
+ * region, English otherwise) and the text for it. Only our own screens: the game's text has the game's own option. */
+int gow3_lang(void);
+int gow3_lang_system(void);       /* what AUTO resolves to */
+const char *gow3_lang_name(int lang); /* in its own language; GOW3_LANG_AUTO gives "Automatico"/"Automatic" ... */
+static inline const char *gow3_tr(const char *pt, const char *en, const char *es) {
+    const int l = gow3_lang();
+    return l == GOW3_LANG_EN ? en : l == GOW3_LANG_ES ? es : pt;
+}
 
 /* the menu (ui_settings.c): the pad thread asks it to open and runs it; the renderer draws its panel */
 void ui_settings_request(void);   /* + and - pressed together */

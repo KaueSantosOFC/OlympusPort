@@ -124,6 +124,18 @@ compartilhada com o contêiner é lenta) e só o pacote volta para a pasta; o jo
 
 No jogo, **+** e **−** juntos abrem o menu de opções (resolução, FPS, clocks, overlay, cutscenes, diagnóstico).
 
+### Tela inicial, clocks e idioma
+
+A tela inicial espera 30 segundos antes de abrir o jogo. **[A]** joga na hora, **[Y]** pré-compila os shaders,
+**[X]** troca o idioma e **[−]** troca o modo de clock; esses dois param a contagem.
+
+- **Modo de clock** (também na aba Clock do menu, e vale na hora):
+  - **Padrão do projeto** (recomendado): o jogo usa CPU 1785, GPU 768 e memória 1600 MHz enquanto roda.
+  - **Manual**: o jogo não mexe nos clocks, e valem os do Horizon OC, do sys-clk ou do console. Escolha este para usar
+    o seu próprio perfil de overclock.
+- **Idioma**: Português, English, Español ou automático (o idioma do console). Vale para a tela inicial e o menu de
+  opções; o texto do jogo segue o idioma das Opções do próprio jogo.
+
 ### Shaders
 
 Na primeira abertura, **[Y]** na tela inicial pré-compila o cache de shaders do jogo inteiro no console (uns

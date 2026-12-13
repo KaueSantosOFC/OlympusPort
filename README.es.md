@@ -126,6 +126,18 @@ directamente en `out/jogo_sd`.
 En el juego, **+** y **−** juntos abren el menú de opciones (resolución, FPS, relojes, overlay, cinemáticas,
 diagnóstico).
 
+### Pantalla inicial, relojes e idioma
+
+La pantalla inicial espera 30 segundos antes de abrir el juego. **[A]** juega al momento, **[Y]** precompila los
+shaders, **[X]** cambia el idioma y **[−]** cambia el modo de reloj; estos dos detienen la cuenta.
+
+- **Modo de reloj** (también en la pestaña Reloj del menú, y se aplica al momento):
+  - **Predeterminado del proyecto** (recomendado): el juego usa CPU 1785, GPU 768 y memoria 1600 MHz mientras corre.
+  - **Manual**: el juego no toca los relojes, y valen los de Horizon OC, sys-clk o la consola. Elígelo para usar tu
+    propio perfil de overclock.
+- **Idioma**: Português, English, Español o automático (el idioma de la consola). Se aplica a la pantalla inicial y al
+  menú de opciones; el texto del juego sigue el idioma de las Opciones del propio juego.
+
 ### Shaders
 
 En el primer inicio, **[Y]** en la pantalla inicial precompila la caché de shaders de todo el juego en la consola

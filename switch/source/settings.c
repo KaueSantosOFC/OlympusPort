@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <switch.h>
 #include "../include/gow3_settings.h"
 
 extern FILE *g_gow3_log_file;
@@ -12,6 +13,7 @@ void gow3_log_flush(void);
 extern volatile uint8_t g_cheat_health; /* x64ctx.c */
 
 #define INI_PATH "sdmc:/switch/gow3/gow3_nx.ini"
+#define L(pt, en, es) gow3_tr(pt, en, es)
 
 Gow3Settings g_settings;
 
@@ -27,6 +29,8 @@ void gow3_settings_defaults(Gow3Settings *s) {
     s->infinite_health = 0;
     s->depth_of_field = 1;
     s->bloom = 0; /* off by default (the user, 2026-12-02: ~4-5 ms of GPU, A256) */
+    s->clock_mode = GOW3_CLOCK_PROJECT;
+    s->language = GOW3_LANG_AUTO;
 }
 
 /* an older flag file is on when it exists and does not start with '0' (as the renderer's FlagFile) */
@@ -60,6 +64,7 @@ static void load_legacy(Gow3Settings *s) {
     if (read_float("mem_mhz", &v) && v > 0) s->mem_mhz = (int)v;
     if (file_exists("no_fps")) s->overlay_fps = 0;
     if (file_exists("skip_cutscenes")) s->skip_cutscenes = 1;
+    if (file_exists("clock_off")) s->clock_mode = GOW3_CLOCK_SYSTEM; /* the file that left the clocks alone (log 167) */
 }
 
 static const struct {
@@ -77,6 +82,8 @@ static const struct {
     {"infinite_health", offsetof(Gow3Settings, infinite_health)},
     {"depth_of_field", offsetof(Gow3Settings, depth_of_field)},
     {"bloom", offsetof(Gow3Settings, bloom)},
+    {"clock_mode", offsetof(Gow3Settings, clock_mode)},
+    {"language", offsetof(Gow3Settings, language)},
 };
 #define KEY_COUNT (sizeof(k_keys) / sizeof(k_keys[0]))
 
@@ -96,6 +103,8 @@ static void sanitize(Gow3Settings *s) {
     if (s->infinite_health != 0 && s->infinite_health != 1 && s->infinite_health != 3) s->infinite_health = 0;
     s->depth_of_field = s->depth_of_field != 0;
     s->bloom = s->bloom != 0;
+    s->clock_mode = s->clock_mode == GOW3_CLOCK_SYSTEM ? GOW3_CLOCK_SYSTEM : GOW3_CLOCK_PROJECT;
+    if (s->language < 0 || s->language >= GOW3_LANG_COUNT) s->language = GOW3_LANG_AUTO;
 }
 
 void gow3_settings_load(void) {
@@ -133,9 +142,11 @@ void gow3_settings_load(void) {
     if (g_gow3_log_file) {
         fprintf(g_gow3_log_file,
                 "[CONFIG] %s: %d linhas, fps %d, clocks %d/%d/%d, overlay fps %d sh %d, pular cutscenes %d, vida infinita %d, "
-                "profundidade de campo %d, bloom %d\n",
+                "profundidade de campo %d, bloom %d, modo de clock %s, idioma %s\n",
                 from_ini ? "gow3_nx.ini" : "padrao/arquivos antigos", s.lines, s.fps_cap, s.cpu_mhz, s.gpu_mhz, s.mem_mhz,
-                s.overlay_fps, s.overlay_shaders, s.skip_cutscenes, s.infinite_health, s.depth_of_field, s.bloom);
+                s.overlay_fps, s.overlay_shaders, s.skip_cutscenes, s.infinite_health, s.depth_of_field, s.bloom,
+                s.clock_mode == GOW3_CLOCK_SYSTEM ? "manual (sistema)" : "padrao do projeto",
+                s.language == GOW3_LANG_AUTO ? "automatico" : gow3_lang_name(s.language));
         gow3_log_flush();
     }
 }
@@ -145,8 +156,9 @@ int gow3_settings_save(void) {
     if (!f) return 0;
     fprintf(f, "# GOW3 NX: configuracoes. O menu do jogo (+ e - juntos) grava este arquivo.\n"
                "# resolution: 360, 405, 477, 540 ou 720 (vale ao reiniciar). fps_cap: 30, 60 ou 0 (sem limite).\n"
-               "# cpu_mhz/gpu_mhz/mem_mhz: padrao 1785/768/1600 (acima do maximo do sistema: precisa de overclock).\n"
-               "# infinite_health: 0 desligada, 1 jogador, 3 todos.\n");
+               "# clock_mode: 0 padrao do projeto (o jogo usa cpu_mhz/gpu_mhz/mem_mhz, padrao 1785/768/1600),\n"
+               "#   1 manual (o jogo nao mexe nos clocks: valem os do sistema ou do Horizon OC / sys-clk).\n"
+               "# infinite_health: 0 desligada, 1 jogador, 3 todos. language: 0 automatico, 1 pt, 2 en, 3 es.\n");
     for (size_t i = 0; i < KEY_COUNT; i++) fprintf(f, "%s=%d\n", k_keys[i].key, *field(&g_settings, i));
     const int ok = fclose(f) == 0;
     if (ok) {
@@ -158,4 +170,38 @@ int gow3_settings_save(void) {
         gow3_log_flush();
     }
     return ok;
+}
+
+/* --- language (2026-12-13) ------------------------------------------------------------------------------------------- */
+
+int gow3_lang_system(void) {
+    static int s_system = -1;
+    if (s_system < 0) {
+        int lang = GOW3_LANG_EN;
+        u64 code = 0;
+        SetLanguage sl;
+        if (R_SUCCEEDED(setInitialize())) {
+            if (R_SUCCEEDED(setGetSystemLanguage(&code)) && R_SUCCEEDED(setMakeLanguage(code, &sl))) {
+                if (sl == SetLanguage_PT || sl == SetLanguage_PTBR) lang = GOW3_LANG_PT;
+                else if (sl == SetLanguage_ES || sl == SetLanguage_ES419) lang = GOW3_LANG_ES;
+            }
+            setExit();
+        }
+        s_system = lang;
+    }
+    return s_system;
+}
+
+int gow3_lang(void) {
+    const int l = g_settings.language;
+    return l > GOW3_LANG_AUTO && l < GOW3_LANG_COUNT ? l : gow3_lang_system();
+}
+
+const char *gow3_lang_name(int lang) {
+    switch (lang) {
+    case GOW3_LANG_PT: return "Portugues";
+    case GOW3_LANG_EN: return "English";
+    case GOW3_LANG_ES: return "Espanol";
+    default: return L("Automatico", "Automatic", "Automatico");
+    }
 }

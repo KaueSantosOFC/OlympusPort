@@ -14,6 +14,13 @@
 #include "../include/x64ctx.h"
 #include "../include/hle.h"
 
+/* our own screens in Portuguese, English or Spanish (gow3_nx.ini language; 2026-12-13). The launcher is the libnx text
+ * console, whose font has no accents: its texts are plain ASCII in every language */
+#define L(pt, en, es) gow3_tr(pt, en, es)
+#ifndef GOW3_VERSION
+#define GOW3_VERSION "dev" /* switch/Makefile passes APP_VERSION */
+#endif
+
 typedef struct {
     uint64_t base, size, init, tls_address, tls_memsz, tls_filesz, tls_module;
 } LinkedModuleInfo;
@@ -334,6 +341,8 @@ static u64 s_pre_t0, s_pre_rate_t0;
  * system resets them, e.g. on a performance mode change); sdmc:/switch/gow3/clock_off leaves them alone */
 void nx_clock_tick(char *line, size_t size); /* clocks_nx.c */
 unsigned nx_clock_get_mhz(int m);
+void nx_clock_set_mode(int mode);
+int nx_clock_is_system(void);
 static u64 s_pre_clock_at;
 /* tools/aot/aot_main.cpp asks it before the blocks (A300): the SD card's free bytes, -1 unknown */
 long long gow3_sd_free_bytes(void) {
@@ -361,7 +370,7 @@ static int precompile_progress(int done, int total) {
     if (!appletMainLoop()) return 0;
     padUpdate(&s_pad_menu);
     if (padGetButtonsDown(&s_pad_menu) & HidNpadButton_Plus) {
-        precompile_say("cancelado pelo [+]");
+        precompile_say(L("cancelado pelo [+]", "stopped with [+]", "detenido con [+]"));
         return 0;
     }
     precompile_clock();
@@ -369,14 +378,16 @@ static int precompile_progress(int done, int total) {
     last_draw = armGetSystemTick();
     const double s = (double)armTicksToNs(armGetSystemTick() - s_pre_t0) / 1e9;
     if (done < 0) {
-        printf("\r      WAD %d de %d (%.0f s)   ", -done, total, s);
+        printf(L("\r      WAD %d de %d (%.0f s)   ", "\r      WAD %d of %d (%.0f s)   ", "\r      WAD %d de %d (%.0f s)   "), -done, total, s);
     } else {
         /* the rate of this session's programs (a resumed run starts past the blocks done) */
         if (s_pre_rate_first < 0) s_pre_rate_first = done, s_pre_rate_t0 = armGetSystemTick();
         const double run = (double)armTicksToNs(armGetSystemTick() - s_pre_rate_t0) / 1e9;
         const double rate = done > s_pre_rate_first ? run / (done - s_pre_rate_first) : 0;
-        printf("\r      %d de %d programas, %.2f s cada, faltam ~%.0f min, CPU %u MHz   ", done, total, rate, rate * (total - done) / 60,
-               nx_clock_get_mhz(0));
+        printf(L("\r      %d de %d programas, %.2f s cada, faltam ~%.0f min, CPU %u MHz   ",
+                 "\r      %d of %d programs, %.2f s each, ~%.0f min left, CPU %u MHz   ",
+                 "\r      %d de %d programas, %.2f s cada uno, faltan ~%.0f min, CPU %u MHz   "),
+               done, total, rate, rate * (total - done) / 60, nx_clock_get_mhz(0));
         if (g_gow3_log_file && done % 100 == 0) {
             fprintf(g_gow3_log_file, "[PRECOMPILAR] %d de %d, %.2f s cada, heap %u MB, CPU %u MHz\n", done, total, rate, (unsigned)gow3_heap_free_mb(),
                     nx_clock_get_mhz(0));
@@ -393,11 +404,11 @@ static int precompile_keepalive(const char *what, int done, int total) {
     if (!appletMainLoop()) return 0;
     padUpdate(&s_pad_menu);
     if (padGetButtonsDown(&s_pad_menu) & HidNpadButton_Plus) {
-        precompile_say("cancelado pelo [+]");
+        precompile_say(L("cancelado pelo [+]", "stopped with [+]", "detenido con [+]"));
         return 0;
     }
     precompile_clock();
-    printf("\r      %s: %d de %d   ", what, done, total);
+    printf("\r      %s: %d / %d   ", what, done, total);
     s_pre_last_line = 1;
     safe_console_update();
     return 1;
@@ -407,33 +418,46 @@ static int precompile_keepalive(const char *what, int done, int total) {
  * loader, envSetNextLoad; under the Sphaira forwarder the second copy met the first one's threads and mappings and
  * the loader died, 0xD401 in hbl's selfExit). can_start: the game's image is there. */
 static bool precompile_menu(const char *found_path, bool can_start) {
-    printf("\n\x1b[1;36m[Pre-compilacao dos shaders no console]\x1b[0m\n");
+    printf("\x1b[2J\x1b[1;1H\x1b[1;36m%s\x1b[0m\n\n", L("Pre-compilacao dos shaders no console", "Pre-compiling the shaders on the console",
+                                                        "Precompilacion de los shaders en la consola"));
     if (!found_path) {
-        printf("  arquivos do jogo nao encontrados\n");
+        printf("  %s\n", L("arquivos do jogo nao encontrados", "game files not found", "archivos del juego no encontrados"));
         safe_console_update();
         svcSleepThread(3000000000ULL);
         return false;
     }
     char wads[512];
     snprintf(wads, sizeof(wads), "%s/EXEC/WAD/PS4_LE", found_path);
-    printf("  WADs:     %s\n  receitas: sdmc:/switch/gow3/recipes-hash2-aes.bin\n  saida:    sdmc:/switch/gow3/precompilado (no fim, instalado no lugar do cache)\n", wads);
-    printf("  [+] cancela\n\n");
+    printf("  WADs:     %s\n", wads);
+    printf("  %-9s sdmc:/switch/gow3/recipes-hash2-aes.bin\n", L("receitas:", "recipes:", "recetas:"));
+    printf("  %-9s sdmc:/switch/gow3/precompilado %s\n", L("saida:", "output:", "salida:"),
+           L("(no fim vira o cache)", "(becomes the cache at the end)", "(al final pasa a ser la cache)"));
+    printf("  %s\n\n", L("[+] interrompe (depois continua de onde parou)", "[+] stops (it resumes where it stopped)",
+                         "[+] detiene (luego sigue donde quedo)"));
     safe_console_update();
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&s_pad_menu);
     precompile_clock();
     {
-        char cpu[64];
+        char cpu[96];
         /* the rate asked (the menu's Clock tab, gow3_nx.ini); the progress line shows the one in use */
-        snprintf(cpu, sizeof(cpu), nx_clock_get_mhz(0) ? "CPU: %d MHz pedidos (aba Clock do menu)" : "CPU no clock do sistema (clock_off ou sem clkrst)",
-                 g_settings.cpu_mhz);
+        if (nx_clock_is_system())
+            snprintf(cpu, sizeof(cpu), "%s", L("CPU no clock do sistema (modo Manual)", "CPU at the system's clock (Manual mode)",
+                                               "CPU al reloj del sistema (modo Manual)"));
+        else
+            snprintf(cpu, sizeof(cpu), L("CPU: %d MHz (clock do projeto)", "CPU: %d MHz (project clock)", "CPU: %d MHz (reloj del proyecto)"),
+                     g_settings.cpu_mhz);
         precompile_say(cpu);
     }
     /* A305: no sleep while it runs (an hour with no button pressed: the console slept at block 122 of 199 and the run
      * waited for it, 2026-12-08); the screen may still dim. Back on at the end */
     const Result sleep_rc = appletSetAutoSleepDisabled(true);
-    precompile_say(R_SUCCEEDED(sleep_rc) ? "o console nao entra em repouso ate o fim (deixe-o na tomada)"
-                                         : "aviso: nao deu para impedir o repouso; se o console dormir, a pre-compilacao espera");
+    precompile_say(R_SUCCEEDED(sleep_rc) ? L("o console nao entra em repouso ate o fim (deixe-o na tomada)",
+                                             "the console will not sleep until it ends (keep it plugged in)",
+                                             "la consola no entrara en reposo hasta el final (dejala enchufada)")
+                                         : L("aviso: nao deu para impedir o repouso; se o console dormir, a pre-compilacao espera",
+                                             "warning: could not keep the console awake; if it sleeps, the run waits",
+                                             "aviso: no se pudo evitar el reposo; si la consola duerme, el proceso espera"));
     if (g_gow3_log_file) { fprintf(g_gow3_log_file, "[PRECOMPILAR] repouso automatico desligado: 0x%x\n", sleep_rc); gow3_log_flush(); }
     s_pre_t0 = armGetSystemTick();
     const size_t heap_before = gow3_heap_free_mb();
@@ -451,9 +475,11 @@ static bool precompile_menu(const char *found_path, bool can_start) {
     }
     const bool go = rc == 0 && can_start;
     if (go) {
-        printf("\n\x1b[1;32mTerminado. O jogo inicia em 5 s ([+] para sair).\x1b[0m\n");
+        printf("\n\x1b[1;32m%s\x1b[0m\n", L("Terminado. O jogo inicia em 5 s ([+] para sair).", "Done. The game starts in 5 s ([+] to exit).",
+                                            "Terminado. El juego inicia en 5 s ([+] para salir)."));
     } else {
-        printf("\n\x1b[1;33m%s. Pressione qualquer botao para sair.\x1b[0m\n", rc ? "Terminou com erro" : "Terminado");
+        printf("\n\x1b[1;33m%s. %s\x1b[0m\n", rc ? L("Terminou com erro", "Ended with an error", "Termino con error") : L("Terminado", "Done", "Terminado"),
+               L("Pressione qualquer botao para sair.", "Press any button to exit.", "Pulsa cualquier boton para salir."));
     }
     safe_console_update();
     for (int waited = 0; appletMainLoop(); waited++) {
@@ -465,6 +491,119 @@ static bool precompile_menu(const char *found_path, bool can_start) {
         svcSleepThread(20000000ULL);
     }
     return false;
+}
+
+/* --- the launcher's screen (2026-12-13: organized in sections, the project's name and credits, Portuguese/English/
+ * Spanish, 30 s before the game starts by itself, [X] language and [-] clock mode) ----------------------------------- */
+typedef struct {
+    const char *found_path, *title_id, *app_ver;
+    size_t boot_linked_sz;
+    bool has_libc, has_fios, has_sfo, has_boot_linked, has_cache, is_app;
+    unsigned long long free_mb, total_mb;
+} LauncherInfo;
+
+static const char *launcher_ok(bool ok) {
+    return ok ? "\x1b[1;32mOK\x1b[0m" : L("\x1b[1;31mFALTANDO\x1b[0m", "\x1b[1;31mMISSING\x1b[0m", "\x1b[1;31mFALTA\x1b[0m");
+}
+
+/* seconds: > 0 the countdown, 0 stopped, -1 the game cannot start */
+static void draw_launcher(const LauncherInfo *li, int seconds) {
+    static const char rule[] = "===============================================================================";
+    printf("\x1b[2J\x1b[1;1H");
+    printf("\x1b[1;33m%s\x1b[0m\n", rule);
+    printf("  \x1b[1;37mOlympusPort v" GOW3_VERSION "\x1b[0m  -  God of War III Remastered %s\n",
+           L("para Nintendo Switch", "for Nintendo Switch", "para Nintendo Switch"));
+    printf("  %s \x1b[1;37mdevkakau\x1b[0m  -  github.com/KaueSantosOFC/OlympusPort\n", L("por", "by", "por"));
+    printf("\x1b[1;33m%s\x1b[0m\n\n", rule);
+
+    /* the system */
+    printf("\x1b[1;36m %s\x1b[0m\n", L("SISTEMA", "SYSTEM", "SISTEMA"));
+    printf("   %-12s %s\n", L("Execucao", "Running as", "Ejecucion"),
+           !li->is_app ? L("\x1b[1;31mApplet/Album (so ~450 MB de memoria)\x1b[0m", "\x1b[1;31mApplet/Album (only ~450 MB of memory)\x1b[0m",
+                           "\x1b[1;31mApplet/Album (solo ~450 MB de memoria)\x1b[0m")
+           : four_core_is_forwarder() ? L("\x1b[1;32mAtalho na tela inicial (memoria alta)\x1b[0m", "\x1b[1;32mHOME menu shortcut (full memory)\x1b[0m",
+                                          "\x1b[1;32mAcceso en el menu HOME (memoria alta)\x1b[0m")
+                                      : L("\x1b[1;32mTitle takeover (memoria alta)\x1b[0m", "\x1b[1;32mTitle takeover (full memory)\x1b[0m",
+                                          "\x1b[1;32mTitle takeover (memoria alta)\x1b[0m"));
+    printf("   %-12s %llu MB %s %llu MB\n", L("Memoria", "Memory", "Memoria"), li->free_mb, L("livres de", "free of", "libres de"), li->total_mb);
+    if (!nx_clock_is_system())
+        printf("   %-12s %s: CPU %d / GPU %d / Mem %d MHz\n", "Clocks", L("Padrao do projeto", "Project default", "Predeterminado"),
+               g_settings.cpu_mhz, g_settings.gpu_mhz, g_settings.mem_mhz);
+    else if (nx_clock_get_mhz(0))
+        printf("   %-12s %s: CPU %u / GPU %u / Mem %u MHz\n", "Clocks", L("Manual (do sistema)", "Manual (system's)", "Manual (del sistema)"),
+               nx_clock_get_mhz(0), nx_clock_get_mhz(1), nx_clock_get_mhz(2));
+    else
+        printf("   %-12s %s\n", "Clocks", L("Manual (os do sistema)", "Manual (the system's)", "Manual (los del sistema)"));
+    if (!li->is_app) {
+        printf("   \x1b[1;31m%s\x1b[0m\n", L("Abra pelo atalho do Sphaira (ou segure [R] ao abrir um jogo)",
+                                          "Open it from the Sphaira shortcut (or hold [R] while opening a game)",
+                                          "Abrelo desde el acceso de Sphaira (o manten [R] al abrir un juego)"));
+        printf("   \x1b[1;31m%s\x1b[0m\n", L("para o jogo ter os 3.28 GB de memoria que precisa.", "so the game gets the 3.28 GB of memory it needs.",
+                                          "para que el juego tenga los 3.28 GB de memoria que necesita."));
+    }
+
+    /* the game */
+    printf("\n\x1b[1;36m %s\x1b[0m\n", L("JOGO", "GAME", "JUEGO"));
+    if (li->found_path) {
+        printf("   %-12s %s (%s v%s)\n", L("Pasta", "Folder", "Carpeta"), li->found_path, li->title_id, li->app_ver);
+        printf("   %-12s eboot.bin %s   libc %s   Fios2 %s   param.sfo %s\n", L("Arquivos", "Files", "Archivos"), launcher_ok(true),
+               launcher_ok(li->has_libc), launcher_ok(li->has_fios), launcher_ok(li->has_sfo));
+    } else {
+        printf("   \x1b[1;31m%s\x1b[0m\n", L("Arquivos do jogo NAO encontrados. Procurados em:", "Game files NOT found. Looked in:",
+                                          "Archivos del juego NO encontrados. Buscados en:"));
+        printf("     sdmc:/switch/gow3/game/CUSA01623/eboot.bin\n     sdmc:/switch/gow3/game/eboot.bin\n     sdmc:/switch/gow3/CUSA01623/eboot.bin\n");
+    }
+    if (li->has_boot_linked)
+        printf("   %-12s boot-linked.bin \x1b[1;32mOK\x1b[0m (%.1f MB)\n", L("Imagem", "Image", "Imagen"), (double)li->boot_linked_sz / (1024.0 * 1024.0));
+    else
+        printf("   %-12s boot-linked.bin %s %s\n", L("Imagem", "Image", "Imagen"), launcher_ok(false),
+               L("(gere o pacote no PC)", "(build the package on the PC)", "(genera el paquete en el PC)"));
+    printf("   %-12s %s\n", "Shaders",
+           li->has_cache ? L("\x1b[1;32mcache pronto\x1b[0m", "\x1b[1;32mcache ready\x1b[0m", "\x1b[1;32mcache lista\x1b[0m")
+                         : L("\x1b[1;33msem cache: aperte [Y] (~45 min, uma vez)\x1b[0m", "\x1b[1;33mno cache: press [Y] (~45 min, once)\x1b[0m",
+                             "\x1b[1;33msin cache: pulsa [Y] (~45 min, una vez)\x1b[0m"));
+
+    /* the buttons */
+    char language[48];
+    if (g_settings.language == GOW3_LANG_AUTO)
+        snprintf(language, sizeof(language), "%s (%s)", gow3_lang_name(GOW3_LANG_AUTO), gow3_lang_name(gow3_lang_system()));
+    else
+        snprintf(language, sizeof(language), "%s", gow3_lang_name(g_settings.language));
+    printf("\n\x1b[1;36m %s\x1b[0m\n", L("CONTROLES", "CONTROLS", "CONTROLES"));
+    if (li->has_boot_linked) printf("   \x1b[1;32m[A]\x1b[0m  %s\n", L("Jogar", "Play", "Jugar"));
+    printf("   \x1b[1;36m[Y]\x1b[0m  %s\n", L("Pre-compilar os shaders ([+] interrompe; depois continua)", "Pre-compile the shaders ([+] stops; it resumes later)",
+                                         "Precompilar los shaders ([+] detiene; luego continua)"));
+    printf("   \x1b[1;35m[X]\x1b[0m  %s: %s\n", L("Idioma", "Language", "Idioma"), language);
+    printf("   \x1b[1;35m[-]\x1b[0m  Clock: %s\n",
+           g_settings.clock_mode == GOW3_CLOCK_SYSTEM
+               ? L("Manual (Horizon OC, sys-clk ou o do console)", "Manual (Horizon OC, sys-clk or the console's)",
+                   "Manual (Horizon OC, sys-clk o el de la consola)")
+               : L("Padrao do projeto (1785 / 768 / 1600 MHz)", "Project default (1785 / 768 / 1600 MHz)", "Predeterminado (1785 / 768 / 1600 MHz)"));
+    printf("   \x1b[1;31m[+]\x1b[0m  %s\n", L("Sair", "Exit", "Salir"));
+
+    printf("\n");
+    if (seconds > 0) {
+        char line[96];
+        snprintf(line, sizeof(line), L("O jogo inicia em %d s. [A] joga agora; [X] ou [-] param a contagem.",
+                                       "The game starts in %d s. [A] plays now; [X] or [-] stop the countdown.",
+                                       "El juego inicia en %d s. [A] juega ya; [X] o [-] detienen la cuenta."),
+                 seconds);
+        printf(" \x1b[1;33m>> %s\x1b[0m\n", line);
+    } else if (seconds == 0) {
+        printf(" \x1b[1;33m>> %s\x1b[0m\n", L("Contagem parada. Aperte [A] para jogar.", "Countdown stopped. Press [A] to play.",
+                                              "Cuenta detenida. Pulsa [A] para jugar."));
+    } else {
+        printf(" \x1b[1;31m>> %s\x1b[0m\n", L("O jogo nao pode iniciar: confira os itens acima.", "The game cannot start: check the items above.",
+                                              "El juego no puede iniciar: revisa los puntos de arriba."));
+    }
+
+    /* credits */
+    printf("\x1b[1;33m-------------------------------------------------------------------------------\x1b[0m\n");
+    printf(" %s SpartanPort (Felipe Prado), GOW3rehooked (cuesta4), shadPS4.\n", L("Creditos:", "Credits:", "Creditos:"));
+    printf(" %s\n", L("Software livre (GPL v2). Nao compartilhe o pacote: ele e feito do seu jogo.",
+                      "Free software (GPL v2). Do not share the package: it is made from your game.",
+                      "Software libre (GPL v2). No compartas el paquete: esta hecho de tu juego."));
+    safe_console_update();
 }
 
 int main(int argc, char* argv[]) {
@@ -557,11 +696,15 @@ int main(int argc, char* argv[]) {
                 fclose(log_f);
                 g_gow3_log_file = NULL;
             }
-            printf("\n\x1b[1;31m[ERRO]\x1b[0m O sistema posicionou a memoria deste processo de um jeito\n");
-            printf("em que o jogo nao cabe (acontece de vez em quando, ao acaso).\n\n");
+            printf("\n\x1b[1;31m[%s]\x1b[0m %s\n", L("ERRO", "ERROR", "ERROR"),
+                   L("O sistema posicionou a memoria deste processo de um jeito", "The system laid out this process's memory in a way",
+                     "El sistema coloco la memoria de este proceso de una forma"));
+            printf("%s\n\n", L("em que o jogo nao cabe (acontece de vez em quando, ao acaso).", "where the game does not fit (it happens now and then, at random).",
+                               "en la que el juego no cabe (pasa de vez en cuando, al azar)."));
             bool cancelled = false;
             if (can_restart) {
-                printf("Reabrindo sozinho em 2 s ([+] para sair)...\n");
+                printf("%s\n", L("Reabrindo sozinho em 2 s ([+] para sair)...", "Reopening by itself in 2 s ([+] to exit)...",
+                                 "Reabriendo solo en 2 s ([+] para salir)..."));
                 safe_console_update();
                 for (int i = 0; i < 200 && appletMainLoop(); i++) {
                     nx_input_poll(&input);
@@ -578,12 +721,13 @@ int main(int argc, char* argv[]) {
                     }
                     static const char arg[] = "gow3 relayout";
                     const Result rc = appletRestartProgram(arg, sizeof arg); /* on success the system ends this process */
-                    printf("Nao reabriu (0x%x).\n", (unsigned)rc);
+                    printf(L("Nao reabriu (0x%x).\n", "It did not reopen (0x%x).\n", "No se reabrio (0x%x).\n"), (unsigned)rc);
                 }
             }
             if (!cancelled) {
-                printf("Feche o jogo pelo menu HOME e abra de novo.\n\n");
-                printf("Pressione [+] para sair.\n");
+                printf("%s\n\n", L("Feche o jogo pelo menu HOME e abra de novo.", "Close the game from the HOME menu and open it again.",
+                                   "Cierra el juego desde el menu HOME y abrelo de nuevo."));
+                printf("%s\n", L("Pressione [+] para sair.", "Press [+] to exit.", "Pulsa [+] para salir."));
                 safe_console_update();
                 while (appletMainLoop()) {
                     nx_input_poll(&input);
@@ -656,112 +800,91 @@ int main(int argc, char* argv[]) {
     svcGetInfo(&total_mem, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
     svcGetInfo(&used_mem, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
     bool is_app = (appletGetAppletType() == AppletType_Application);
+    if (log_f) {
+        fprintf(log_f, "[INFO] DEPENDENCYGRAPH.IFF: %s (%.1f KB)\n", has_dep ? "ENCONTRADO" : "FALLBACK SEGURO", (double)dep_sz / 1024.0);
+        fflush(log_f);
+    }
 
-    printf("\x1b[1;33m===============================================================\x1b[0m\n");
-    printf("\x1b[1;37m   God of War III Remastered — Nintendo Switch Lite Launcher  \x1b[0m\n");
-    printf("\x1b[1;33m===============================================================\x1b[0m\n\n");
-
-    /* System Stats */
-    printf("\x1b[1;36m[Hardware & Sistema]:\x1b[0m\n");
-    printf("  Dispositivo:  Nintendo Switch Lite (Tegra X1 Maxwell)\n");
+    size_t cache_sz = 0;
+    const LauncherInfo li = {
+        .found_path = found_path,
+        .title_id = title_id,
+        .app_ver = app_ver,
+        .boot_linked_sz = boot_linked_sz,
+        .has_libc = has_libc,
+        .has_fios = has_fios,
+        .has_sfo = has_sfo,
+        .has_boot_linked = has_boot_linked,
+        .has_cache = check_file("sdmc:/switch/gow3", "tcache_aot.bin", &cache_sz),
+        .is_app = is_app,
+        .free_mb = (unsigned long long)((total_mem - used_mem) / (1024 * 1024)),
+        .total_mb = (unsigned long long)(total_mem / (1024 * 1024)),
+    };
+    (void)eboot_sz;
+    (void)libc_sz;
+    (void)fios_sz;
     /* A302b: the clocks of the menu's Clock tab (gow3_nx.ini) from the launcher on (they were applied only by the game's
-     * watchdog, and this line was fixed text: "CPU 1224MHz", the system's rate, 2026-12-08) */
+     * watchdog); in Manual mode nothing is set */
     precompile_clock();
-    if (nx_clock_get_mhz(0))
-        printf("  Clocks:       CPU %dMHz | GPU %dMHz | EMC %dMHz (aba Clock do menu)\n", g_settings.cpu_mhz, g_settings.gpu_mhz,
-               g_settings.mem_mhz);
-    else
-        printf("  Clocks:       os do sistema (clock_off ou sem clkrst)\n");
-    printf("  Modo:         %s\n", !is_app ? "\x1b[1;31mApplet/Album (Limitado a ~450 MB!)\x1b[0m"
-                                    : four_core_is_forwarder() ? "\x1b[1;32mAtalho na tela inicial (Memoria Alta: ~3.28 GB)\x1b[0m"
-                                                               : "\x1b[1;32mTitle Takeover (Memoria Alta: ~3.28 GB)\x1b[0m");
-    printf("  Memoria Proc: %llu MB livres / %llu MB alocados\n\n",
-           (unsigned long long)((total_mem - used_mem) / (1024 * 1024)),
-           (unsigned long long)(total_mem / (1024 * 1024)));
 
-    /* Dump File Diagnostics */
-    printf("\x1b[1;36m[Diagnostico dos Arquivos do Jogo]:\x1b[0m\n");
-    if (found_path) {
-        printf("  Pasta detectada: \x1b[1;32m%s\x1b[0m\n", found_path);
-        printf("  - eboot.bin:           \x1b[1;32m[OK]\x1b[0m (%.2f MB)\n", (double)eboot_sz / (1024.0 * 1024.0));
-        if (has_libc) {
-            printf("  - sce_module/libc.prx: \x1b[1;32m[OK]\x1b[0m (%.2f MB)\n", (double)libc_sz / (1024.0 * 1024.0));
-        } else {
-            printf("  - sce_module/libc.prx: \x1b[1;31m[FALTANDO]\x1b[0m\n");
-        }
-        if (has_fios) {
-            printf("  - libSceFios2.prx:     \x1b[1;32m[OK]\x1b[0m (%.2f MB)\n", (double)fios_sz / (1024.0 * 1024.0));
-        } else {
-            printf("  - libSceFios2.prx:     \x1b[1;31m[FALTANDO]\x1b[0m\n");
-        }
-        printf("  - sce_sys/param.sfo:   %s (%s v%s)\n", has_sfo ? "\x1b[1;32m[OK]\x1b[0m" : "\x1b[1;31m[FALTANDO]\x1b[0m", title_id, app_ver);
-        printf("  - boot-linked.bin:     %s (%.1f MB)\n", has_boot_linked ? "\x1b[1;32m[OK]\x1b[0m" : "\x1b[1;33m[OPCIONAL]\x1b[0m", (double)boot_linked_sz / (1024.0 * 1024.0));
-        printf("  - DEPENDENCYGRAPH.IFF: %s (%.1f KB)\n", has_dep ? "\x1b[1;32m[OK]\x1b[0m" : "\x1b[1;33m[OPCIONAL - FALLBACK]\x1b[0m", (double)dep_sz / 1024.0);
-        if (log_f) {
-            fprintf(log_f, "[INFO] DEPENDENCYGRAPH.IFF: %s (%.1f KB)\n", has_dep ? "ENCONTRADO" : "FALLBACK SEGURO", (double)dep_sz / 1024.0);
-            fflush(log_f);
-        }
-    } else {
-        printf("  \x1b[1;31m[AVISO] Arquivos do jogo NAO encontrados!\x1b[0m\n");
-        printf("  Locais verificados:\n");
-        printf("    1. sdmc:/switch/gow3/game/eboot.bin\n");
-        printf("    2. sdmc:/switch/gow3/game/CUSA01623/eboot.bin\n");
-        printf("    3. sdmc:/switch/gow3/CUSA01623/eboot.bin\n\n");
-    }
-
-    printf("\n\x1b[1;33m---------------------------------------------------------------\x1b[0m\n");
-    if (!is_app) {
-        printf("\x1b[1;31mATENCAO: Inicie o Homebrew Menu segurando [R] ao abrir um jogo\x1b[0m\n");
-        printf("\x1b[1;31mpara liberar os 3.28 GB de RAM necessarios!\x1b[0m\n\n");
-    }
-    printf("Controles:\n");
-    printf("  \x1b[1;32m[A]\x1b[0m Iniciar Carregamento e Execucao da Engine (DMEM + x64 Dispatch)\n");
-    printf("  \x1b[1;36m[Y]\x1b[0m Pre-compilar todos os shaders no console ([+] para; continua depois do ultimo bloco de 500)\n");
-    printf("  \x1b[1;31m[+]\x1b[0m Sair para o Homebrew Menu\n");
-    if (has_boot_linked) {
-        printf("  \x1b[1;33m(Pressione [A] para iniciar imediatamente ou aguarde 10s...)\x1b[0m\n");
-    }
-    printf("\x1b[1;33m===============================================================\x1b[0m\n");
-
-    safe_console_update();
-
+    /* 30 s before the game starts by itself (2026-12-13; A204's 10 s were too short to read the screen or pick [Y]);
+     * [X] and [-] change a setting and stop the countdown */
     bool start_engine = false;
-    int autostart_timer = 1000; /* 10.0s (1000 * 10ms): time to pick [Y] (A204) */
+    bool counting = has_boot_linked;
+    int ticks_left = 3000; /* 10 ms each */
+    int shown = -2, since_draw = 0;
     while (appletMainLoop()) {
         nx_input_poll(&input);
+        const u64 down = input.buttons_down;
 
-        if (input.buttons_down & HidNpadButton_Plus) {
+        if (down & HidNpadButton_Plus) {
             break;
         }
-
-        if (input.buttons_down & HidNpadButton_Y) {
+        if (down & HidNpadButton_Y) {
             if (precompile_menu(found_path, has_boot_linked)) start_engine = true; /* the game now, with the new cache */
             break;
         }
-
-        if (input.buttons_down & HidNpadButton_A) {
+        if ((down & HidNpadButton_A) && has_boot_linked) {
             start_engine = true;
             break;
         }
-
-        if (has_boot_linked) {
-            if (--autostart_timer <= 0) {
-                start_engine = true;
-                break;
-            }
+        if (down & HidNpadButton_X) {
+            g_settings.language = (g_settings.language + 1) % GOW3_LANG_COUNT;
+            gow3_settings_save();
+            counting = false;
+            shown = -2;
+        }
+        if (down & HidNpadButton_Minus) {
+            g_settings.clock_mode = g_settings.clock_mode == GOW3_CLOCK_SYSTEM ? GOW3_CLOCK_PROJECT : GOW3_CLOCK_SYSTEM;
+            nx_clock_set_mode(g_settings.clock_mode);
+            gow3_settings_save();
+            counting = false;
+            shown = -2;
+        }
+        if (counting && --ticks_left <= 0) {
+            start_engine = true;
+            break;
+        }
+        precompile_clock(); /* every 3 s: the rates set again (project mode) and read for the screen */
+        /* redrawn when the countdown moves or a setting changes, and once a second for the clocks in use */
+        const int seconds = !has_boot_linked ? -1 : counting ? (ticks_left + 99) / 100 : 0;
+        if (seconds != shown || ++since_draw >= 100) {
+            draw_launcher(&li, seconds);
+            shown = seconds;
+            since_draw = 0;
         }
 
         svcSleepThread(10000000ULL); /* 10ms */
     }
 
     if (start_engine && has_boot_linked) {
-        printf("\n\x1b[1;33m[Iniciando Engine de God of War III]...\x1b[0m\n");
+        printf("\x1b[2J\x1b[1;1H\n\x1b[1;33m%s\x1b[0m\n", L("Iniciando o jogo...", "Starting the game...", "Iniciando el juego..."));
         safe_console_update();
 
         X64Ctx ctx;
         uint64_t entry_point = 0;
 
-        printf("  Carregando %s...\n", boot_linked_path);
+        printf("  %s %s...\n", L("Carregando", "Loading", "Cargando"), boot_linked_path);
         safe_console_update();
 
         if (load_game_image(boot_linked_path, log_f, &ctx, &entry_point)) {
@@ -770,11 +893,10 @@ int main(int argc, char* argv[]) {
             ctx.dispatch_table = g_x64_dispatch_table;
             ctx.dispatch_count = g_x64_dispatch_count;
 
-            printf("  \x1b[1;32m[OK]\x1b[0m Imagem mapeada! Entry: 0x%llx\n", (unsigned long long)entry_point);
-            printf("  \x1b[1;32m[OK]\x1b[0m 15.940 Relocacoes aplicadas e modulos vinculados!\n");
-            printf("  \x1b[1;32m[OK]\x1b[0m Tabela de despacho: %zu funcoes nativas compiladas\n", g_x64_dispatch_count);
-            printf("  Iniciando despacho da thread principal de God of War III...\n");
-            printf("  (Alternando para o renderizador grafico Deko3D)...\n");
+            if (log_f) fprintf(log_f, "[LAUNCHER] imagem carregada, entrada 0x%llx\n", (unsigned long long)entry_point);
+            printf("  \x1b[1;32m[OK]\x1b[0m %s (%zu %s)\n", L("Imagem do jogo carregada", "Game image loaded", "Imagen del juego cargada"),
+                   g_x64_dispatch_count, L("funcoes nativas", "native functions", "funciones nativas"));
+            printf("  %s\n", L("Abrindo o renderizador...", "Opening the renderer...", "Abriendo el renderizador..."));
             safe_console_update();
             svcSleepThread(500000000ULL); /* 500ms */
 
@@ -878,8 +1000,8 @@ int main(int argc, char* argv[]) {
             gpu_stop();
 
             safe_console_init();
-            printf("\n\x1b[1;32m[Engine God of War III executada]\x1b[0m\n");
-            printf("Pressione [+] para sair ao Homebrew Menu.\n");
+            printf("\n\x1b[1;32m%s\x1b[0m\n", L("O jogo terminou.", "The game ended.", "El juego termino."));
+            printf("%s\n", L("Pressione [+] para sair ao Homebrew Menu.", "Press [+] to exit to the Homebrew Menu.", "Pulsa [+] para salir al Homebrew Menu."));
             safe_console_update();
 
             while (appletMainLoop()) {
@@ -891,8 +1013,10 @@ int main(int argc, char* argv[]) {
             }
             safe_console_exit();
         } else {
-            printf("  \x1b[1;31m[ERRO]\x1b[0m Falha ao carregar imagem do jogo!\n");
-            printf("Pressione [+] para sair ao Homebrew Menu.\n");
+            printf("  \x1b[1;31m[%s]\x1b[0m %s\n", L("ERRO", "ERROR", "ERROR"),
+                   L("Falha ao carregar a imagem do jogo (boot-linked.bin).", "Could not load the game image (boot-linked.bin).",
+                     "No se pudo cargar la imagen del juego (boot-linked.bin)."));
+            printf("%s\n", L("Pressione [+] para sair ao Homebrew Menu.", "Press [+] to exit to the Homebrew Menu.", "Pulsa [+] para salir al Homebrew Menu."));
             safe_console_update();
             while (appletMainLoop()) {
                 nx_input_poll(&input);

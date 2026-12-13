@@ -2,7 +2,9 @@
  * while it is open, and the renderer blits its panel at the centre of the screen (gow3_render_dk.cpp). Tabs with L/R,
  * Up/Down choose, Left/Right or A change (A runs an action), + or B close; what changed is saved to gow3_nx.ini.
  * Everything applies at once except the resolution (at the next start). Drawn on the CPU with the console's shared
- * font, as the save list (ui_choice.c). */
+ * font, as the save list (ui_choice.c). Texts in Portuguese, English and Spanish (gow3_lang, the System tab's
+ * Language; 2026-12-13). The Clock tab (2026-12-13): the project's rates or manual (the game leaves the clocks to the
+ * system, Horizon OC or sys-clk); CPU/GPU/memory only show the rates in use. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,33 +29,43 @@ int camera_diag_save(char *name, size_t size);
 void gow3_dk_set_vcache(const char *what, int value); /* gow3_render_dk.cpp */
 void nx_clock_set_mhz(int m, unsigned mhz);          /* clocks_nx.c */
 unsigned nx_clock_get_mhz(int m);
+void nx_clock_set_mode(int mode);
+int nx_clock_is_system(void);
+
+#define L(pt, en, es) gow3_tr(pt, en, es)
 
 /* RGBA8 in memory: 0xAABBGGRR */
 #define COL(r, g, b) (0xff000000u | ((uint32_t)(b) << 16) | ((uint32_t)(g) << 8) | (uint32_t)(r))
 
 enum { TAB_VIDEO, TAB_CLOCK, TAB_OVERLAY, TAB_GAME, TAB_SYSTEM, TAB_COUNT };
-static const char *const k_tabs[TAB_COUNT] = {"Vídeo", "Clock", "Overlay", "Jogo", "Sistema"};
+
+static const char *tab_name(int t) {
+    switch (t) {
+    case TAB_VIDEO: return L("Vídeo", "Video", "Vídeo");
+    case TAB_CLOCK: return L("Clock", "Clock", "Reloj");
+    case TAB_OVERLAY: return "Overlay";
+    case TAB_GAME: return L("Jogo", "Game", "Juego");
+    default: return L("Sistema", "System", "Sistema");
+    }
+}
 
 enum {
     IT_RESOLUTION, IT_FPS, IT_DOF, IT_BLOOM,
-    IT_CLOCK_DEFAULT, IT_CPU, IT_GPU, IT_MEM,
+    IT_CLOCK_MODE, IT_CPU, IT_GPU, IT_MEM,
     IT_OVL_FPS, IT_OVL_SH,
     IT_CUTSCENES, IT_HEALTH,
-    IT_DIAG, IT_CAMREC, IT_RESET_ALL,
+    IT_LANGUAGE, IT_DIAG, IT_CAMREC, IT_RESET_ALL,
 };
 static const int k_tab_items[TAB_COUNT][5] = {
     {IT_RESOLUTION, IT_FPS, IT_DOF, IT_BLOOM, -1},
-    {IT_CLOCK_DEFAULT, IT_CPU, IT_GPU, IT_MEM, -1},
+    {IT_CLOCK_MODE, IT_CPU, IT_GPU, IT_MEM, -1},
     {IT_OVL_FPS, IT_OVL_SH, -1},
     {IT_CUTSCENES, IT_HEALTH, -1},
-    {IT_DIAG, IT_CAMREC, IT_RESET_ALL, -1},
+    {IT_LANGUAGE, IT_DIAG, IT_CAMREC, IT_RESET_ALL, -1},
 };
 
 static const int k_lines[] = {360, 405, 477, 540, 720};
 static const int k_fps[] = {30, 60, 0};
-static const int k_cpu[] = {1020, 1224, 1428, 1581, 1785, 1963, 2091, 2295, 2397};
-static const int k_gpu[] = {460, 614, 768, 921, 1075, 1228, 1267, 1305, 1536};
-static const int k_mem[] = {1331, 1600, 1862, 2133};
 static const int k_health[] = {0, 1, 3};
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
@@ -62,7 +74,7 @@ static uint32_t s_panel[UI_PANEL_W * UI_PANEL_H];
 static uint32_t s_version;
 static volatile int s_active, s_request;
 static int s_tab, s_focus, s_dirty, s_lines_at_start = -1;
-static uint64_t s_open_ns, s_repeat_ns;
+static uint64_t s_open_ns, s_repeat_ns, s_clock_draw_ns;
 static uint64_t s_repeat_bits;
 static char s_status[96];
 
@@ -91,7 +103,9 @@ static int step(const int *list, int count, int value, int dir) {
     return list[(i + dir + count) % count];
 }
 
+/* the mode, then (the project's mode only) the rates */
 static void apply_clocks(void) {
+    nx_clock_set_mode(g_settings.clock_mode);
     nx_clock_set_mhz(0, (unsigned)g_settings.cpu_mhz);
     nx_clock_set_mhz(1, (unsigned)g_settings.gpu_mhz);
     nx_clock_set_mhz(2, (unsigned)g_settings.mem_mhz);
@@ -129,12 +143,27 @@ static void save_diagnostic(void) {
     }
     if (out) fclose(out);
     if (in) fclose(in);
-    snprintf(s_status, sizeof(s_status), out ? "Gravado: diagnostico/%s (%u KB)" : "Não foi possível gravar o diagnóstico",
-             out ? strrchr(name, '/') + 1 : "", (unsigned)(total >> 10));
+    if (out)
+        snprintf(s_status, sizeof(s_status), L("Gravado: diagnostico/%s (%u KB)", "Saved: diagnostico/%s (%u KB)", "Guardado: diagnostico/%s (%u KB)"),
+                 strrchr(name, '/') + 1, (unsigned)(total >> 10));
+    else
+        snprintf(s_status, sizeof(s_status), "%s", L("Não foi possível gravar o diagnóstico", "Could not save the diagnostic",
+                                                     "No se pudo guardar el diagnóstico"));
     log_text(s_status);
 }
 
+/* the menu's font has accents (gow3_lang_name is the launcher's plain ASCII) */
+static const char *lang_name(int lang) {
+    switch (lang) {
+    case GOW3_LANG_PT: return "Português";
+    case GOW3_LANG_EN: return "English";
+    case GOW3_LANG_ES: return "Español";
+    default: return L("Automático", "Automatic", "Automático");
+    }
+}
+
 static void value_text(int item, char *out, size_t size) {
+    const char *on = L("Ligado", "On", "Activado"), *off = L("Desligado", "Off", "Desactivado");
     switch (item) {
     case IT_RESOLUTION: {
         const int l = g_settings.lines;
@@ -142,56 +171,63 @@ static void value_text(int item, char *out, size_t size) {
         break;
     }
     case IT_FPS:
-        if (g_settings.fps_cap == 0) snprintf(out, size, "Sem limite");
+        if (g_settings.fps_cap == 0) snprintf(out, size, "%s", L("Sem limite", "No limit", "Sin límite"));
         else snprintf(out, size, "%d fps", g_settings.fps_cap);
         break;
-    case IT_CLOCK_DEFAULT: {
-        const int is_default = g_settings.cpu_mhz == GOW3_DEFAULT_CPU_MHZ && g_settings.gpu_mhz == GOW3_DEFAULT_GPU_MHZ &&
-                               g_settings.mem_mhz == GOW3_DEFAULT_MEM_MHZ;
-        snprintf(out, size, is_default ? "Em uso" : "Aplicar (%d/%d/%d)", GOW3_DEFAULT_CPU_MHZ, GOW3_DEFAULT_GPU_MHZ, GOW3_DEFAULT_MEM_MHZ);
+    case IT_CLOCK_MODE:
+        snprintf(out, size, "%s", g_settings.clock_mode == GOW3_CLOCK_SYSTEM ? L("Manual (sistema)", "Manual (system)", "Manual (sistema)")
+                                                                            : L("Padrão do projeto", "Project default", "Predeterminado"));
         break;
-    }
     case IT_CPU: case IT_GPU: case IT_MEM: {
+        /* the rate in use; in the project's mode with the one asked when the system holds another */
         const int m = item - IT_CPU;
         const int want = m == 0 ? g_settings.cpu_mhz : m == 1 ? g_settings.gpu_mhz : g_settings.mem_mhz;
         const unsigned got = nx_clock_get_mhz(m);
-        if (!got) snprintf(out, size, "%d MHz", want);
-        else if ((int)got == want) snprintf(out, size, "%d MHz", want);
-        else snprintf(out, size, "%d MHz (em uso: %u)", want, got);
+        if (!got) snprintf(out, size, "%s", nx_clock_is_system() ? L("do sistema", "system's", "del sistema") : "?");
+        else if (nx_clock_is_system() || (int)got == want) snprintf(out, size, "%u MHz", got);
+        else snprintf(out, size, L("%u MHz (pedido %d)", "%u MHz (asked %d)", "%u MHz (pedido %d)"), got, want);
         break;
     }
-    case IT_DOF: snprintf(out, size, "%s", g_settings.depth_of_field ? "Ligada" : "Desligada"); break;
-    case IT_BLOOM: snprintf(out, size, "%s", g_settings.bloom ? "Ligado" : "Desligado"); break;
-    case IT_OVL_FPS: snprintf(out, size, "%s", g_settings.overlay_fps ? "Ligado" : "Desligado"); break;
-    case IT_OVL_SH: snprintf(out, size, "%s", g_settings.overlay_shaders ? "Ligado" : "Desligado"); break;
-    case IT_CUTSCENES: snprintf(out, size, "%s", g_settings.skip_cutscenes ? "Sim" : "Não"); break;
-    case IT_HEALTH:
-        snprintf(out, size, "%s", g_settings.infinite_health == 0 ? "Desligada" : g_settings.infinite_health == 1 ? "Jogador" : "Todos");
+    case IT_DOF: case IT_BLOOM: case IT_OVL_FPS: case IT_OVL_SH: {
+        const int v = item == IT_DOF ? g_settings.depth_of_field : item == IT_BLOOM ? g_settings.bloom
+                    : item == IT_OVL_FPS ? g_settings.overlay_fps : g_settings.overlay_shaders;
+        snprintf(out, size, "%s", v ? on : off);
         break;
-    case IT_DIAG: snprintf(out, size, "Gravar"); break;
-    case IT_CAMREC: snprintf(out, size, "Gravar"); break;
-    case IT_RESET_ALL: snprintf(out, size, "Restaurar"); break;
+    }
+    case IT_CUTSCENES: snprintf(out, size, "%s", g_settings.skip_cutscenes ? L("Sim", "Yes", "Sí") : L("Não", "No", "No")); break;
+    case IT_HEALTH:
+        snprintf(out, size, "%s", g_settings.infinite_health == 0 ? off
+                                  : g_settings.infinite_health == 1 ? L("Jogador", "Player", "Jugador") : L("Todos", "Everyone", "Todos"));
+        break;
+    case IT_LANGUAGE:
+        if (g_settings.language == GOW3_LANG_AUTO)
+            snprintf(out, size, "%s (%s)", lang_name(GOW3_LANG_AUTO), lang_name(gow3_lang_system()));
+        else snprintf(out, size, "%s", lang_name(g_settings.language));
+        break;
+    case IT_DIAG: case IT_CAMREC: snprintf(out, size, "%s", L("Gravar", "Save", "Guardar")); break;
+    case IT_RESET_ALL: snprintf(out, size, "%s", L("Restaurar", "Restore", "Restaurar")); break;
     default: out[0] = 0;
     }
 }
 
 static const char *label(int item) {
     switch (item) {
-    case IT_RESOLUTION: return "Resolução";
-    case IT_FPS: return "Limite de FPS";
-    case IT_CLOCK_DEFAULT: return "Clock padrão";
+    case IT_RESOLUTION: return L("Resolução", "Resolution", "Resolución");
+    case IT_FPS: return L("Limite de FPS", "FPS limit", "Límite de FPS");
+    case IT_CLOCK_MODE: return L("Modo de clock", "Clock mode", "Modo de reloj");
     case IT_CPU: return "CPU";
     case IT_GPU: return "GPU";
-    case IT_MEM: return "Memória";
-    case IT_DOF: return "Profundidade de campo";
+    case IT_MEM: return L("Memória", "Memory", "Memoria");
+    case IT_DOF: return L("Profundidade de campo", "Depth of field", "Profundidad de campo");
     case IT_BLOOM: return "Bloom";
-    case IT_OVL_FPS: return "FPS na tela";
-    case IT_OVL_SH: return "Shaders (SH) na tela";
-    case IT_CUTSCENES: return "Pular cutscenes";
-    case IT_HEALTH: return "Vida infinita";
-    case IT_DIAG: return "Diagnóstico";
-    case IT_CAMREC: return "Câmera (últimos 13 s)";
-    case IT_RESET_ALL: return "Tudo ao padrão";
+    case IT_OVL_FPS: return L("FPS na tela", "FPS on screen", "FPS en pantalla");
+    case IT_OVL_SH: return L("Shaders (SH) na tela", "Shaders (SH) on screen", "Shaders (SH) en pantalla");
+    case IT_CUTSCENES: return L("Pular cutscenes", "Skip cutscenes", "Saltar cinemáticas");
+    case IT_HEALTH: return L("Vida infinita", "Infinite health", "Vida infinita");
+    case IT_LANGUAGE: return L("Idioma", "Language", "Idioma");
+    case IT_DIAG: return L("Diagnóstico", "Diagnostic", "Diagnóstico");
+    case IT_CAMREC: return L("Câmera (últimos 13 s)", "Camera (last 13 s)", "Cámara (últimos 13 s)");
+    case IT_RESET_ALL: return L("Tudo ao padrão", "Reset everything", "Todo por defecto");
     default: return "";
     }
 }
@@ -199,21 +235,51 @@ static const char *label(int item) {
 static const char *hint(int item) {
     switch (item) {
     case IT_RESOLUTION:
-        return g_settings.lines != s_lines_at_start ? "Vale ao reiniciar o jogo. Padrão: 540p."
-                                                    : "Resolução interna do jogo (vale ao reiniciar). Padrão: 540p.";
-    case IT_FPS: return "Sem limite: sem sincronia vertical (pode cortar a imagem). Padrão: 30.";
-    case IT_CLOCK_DEFAULT: return "Volta CPU, GPU e memória ao padrão do projeto (1785/768/1600 MHz).";
+        return g_settings.lines != s_lines_at_start ? L("Vale ao reiniciar o jogo. Padrão: 540p.", "Applies after restarting the game. Default: 540p.",
+                                                        "Se aplica al reiniciar el juego. Por defecto: 540p.")
+                                                    : L("Resolução interna do jogo (vale ao reiniciar). Padrão: 540p.",
+                                                        "The game's internal resolution (applies after restarting). Default: 540p.",
+                                                        "Resolución interna del juego (al reiniciar). Por defecto: 540p.");
+    case IT_FPS:
+        return L("Sem limite: sem sincronia vertical (pode cortar a imagem). Padrão: 30.",
+                 "No limit: no vertical sync (the image may tear). Default: 30.",
+                 "Sin límite: sin sincronía vertical (la imagen puede cortarse). Por defecto: 30.");
+    case IT_CLOCK_MODE:
+        return g_settings.clock_mode == GOW3_CLOCK_SYSTEM
+                   ? L("Manual: o jogo não mexe nos clocks. Valem os do Horizon OC, sys-clk ou do console.",
+                       "Manual: the game leaves the clocks alone (Horizon OC, sys-clk or the console's).",
+                       "Manual: el juego no toca los relojes. Valen los de Horizon OC, sys-clk o la consola.")
+                   : L("Padrão: o jogo usa CPU 1785, GPU 768 e memória 1600 MHz (recomendado).",
+                       "Default: the game uses CPU 1785, GPU 768 and memory 1600 MHz (recommended).",
+                       "Predeterminado: el juego usa CPU 1785, GPU 768 y memoria 1600 MHz (recomendado).");
     case IT_CPU: case IT_GPU: case IT_MEM:
-        return "Acima do máximo do sistema só com overclock (sys-clk, Horizon OC). Use por sua conta.";
-    case IT_DOF: return "Desfoque do fundo em cutscenes e closes.";
-    case IT_BLOOM: return "Brilho em volta das luzes. Desligado: menos GPU (os menus continuam com ele).";
-    case IT_OVL_FPS: return "Quadros por segundo no canto da tela.";
-    case IT_OVL_SH: return "Shaders sendo lidos ou compilados (SH) ao lado do FPS.";
-    case IT_CUTSCENES: return "Pula os vídeos das cutscenes assim que começam.";
-    case IT_HEALTH: return "Para testes: vida cheia o tempo todo.";
-    case IT_DIAG: return "Copia o log para sdmc:/switch/gow3/diagnostico/ (para relatar um problema).";
-    case IT_CAMREC: return "Abra o menu logo depois do problema: grava a câmera dos 13 s antes dele.";
-    case IT_RESET_ALL: return "Todas as opções ao padrão do projeto.";
+        return L("Clock em uso. Para outros valores, use o modo Manual com o Horizon OC ou sys-clk.",
+                 "The clock in use now. For other rates, use Manual mode with Horizon OC or sys-clk.",
+                 "Reloj en uso ahora. Para otros valores, usa el modo Manual con Horizon OC o sys-clk.");
+    case IT_DOF: return L("Desfoque do fundo em cutscenes e closes.", "Background blur in cutscenes and close-ups.",
+                          "Desenfoque del fondo en cinemáticas y primeros planos.");
+    case IT_BLOOM: return L("Brilho em volta das luzes. Desligado: menos GPU (os menus continuam com ele).",
+                            "Glow around lights. Off: less GPU work (the menus keep it).",
+                            "Resplandor alrededor de las luces. Apagado: menos GPU (los menús lo mantienen).");
+    case IT_OVL_FPS: return L("Quadros por segundo no canto da tela.", "Frames per second in the corner of the screen.",
+                              "Cuadros por segundo en la esquina de la pantalla.");
+    case IT_OVL_SH: return L("Shaders sendo lidos ou compilados (SH) ao lado do FPS.", "Shaders being loaded or compiled (SH) next to the FPS.",
+                             "Shaders cargándose o compilándose (SH) junto al FPS.");
+    case IT_CUTSCENES: return L("Pula os vídeos das cutscenes assim que começam.", "Skips the cutscene videos as soon as they start.",
+                                "Salta los vídeos de las cinemáticas en cuanto empiezan.");
+    case IT_HEALTH: return L("Para testes: vida cheia o tempo todo.", "For testing: full health all the time.",
+                             "Para pruebas: vida llena todo el tiempo.");
+    case IT_LANGUAGE: return L("Idioma do launcher e destes menus. O texto do jogo usa as Opções do próprio jogo.",
+                               "Launcher and menu language. The game's own text follows the game's Options.",
+                               "Idioma del launcher y de estos menús. El texto del juego usa las Opciones del juego.");
+    case IT_DIAG: return L("Copia o log para sdmc:/switch/gow3/diagnostico/ (para relatar um problema).",
+                           "Copies the log to sdmc:/switch/gow3/diagnostico/ (to report a problem).",
+                           "Copia el log a sdmc:/switch/gow3/diagnostico/ (para reportar un problema).");
+    case IT_CAMREC: return L("Abra o menu logo depois do problema: grava a câmera dos 13 s antes dele.",
+                             "Open the menu right after the problem: saves the camera of the 13 s before it.",
+                             "Abre el menú justo después del problema: guarda la cámara de los 13 s anteriores.");
+    case IT_RESET_ALL: return L("Todas as opções ao padrão do projeto (o idioma fica).", "Every option back to the project's default (the language stays).",
+                                "Todas las opciones por defecto (el idioma se mantiene).");
     default: return "";
     }
 }
@@ -223,13 +289,13 @@ static void render(void) {
     ui_fill_rect(p, 0, 0, UI_PANEL_W, UI_PANEL_H, COL(20, 16, 14));
     ui_fill_rect(p, 0, 0, UI_PANEL_W, 3, COL(150, 30, 24));
     ui_fill_rect(p, 0, UI_PANEL_H - 3, UI_PANEL_W, 3, COL(150, 30, 24));
-    ui_draw_text(p, 28, 40, 26, COL(235, 225, 205), "Configurações", UI_PANEL_W - 28);
+    ui_draw_text(p, 28, 40, 26, COL(235, 225, 205), L("Configurações", "Settings", "Configuración"), UI_PANEL_W - 28);
     /* tabs */
     int x = 28;
     for (int t = 0; t < TAB_COUNT; t++) {
         const int sel = t == s_tab;
         const int start = x;
-        const int end = ui_draw_text(p, x + 10, 80, 20, sel ? COL(250, 245, 235) : COL(170, 160, 145), k_tabs[t], UI_PANEL_W - 20);
+        const int end = ui_draw_text(p, x + 10, 80, 20, sel ? COL(250, 245, 235) : COL(170, 160, 145), tab_name(t), UI_PANEL_W - 20);
         if (sel) {
             ui_fill_rect(p, start, 86, end - start + 10, 3, COL(230, 180, 90));
         }
@@ -258,7 +324,9 @@ static void render(void) {
     if (n > 0) ui_draw_text(p, 28, UI_PANEL_H - 64, 16, COL(190, 180, 165), hint(k_tab_items[s_tab][s_focus]), UI_PANEL_W - 28);
     if (s_status[0]) ui_draw_text(p, 28, UI_PANEL_H - 42, 16, COL(140, 210, 140), s_status, UI_PANEL_W - 28);
     ui_draw_text(p, 28, UI_PANEL_H - 14, 16, COL(200, 190, 175),
-                 "\xe2\x86\x91\xe2\x86\x93 escolher    \xe2\x86\x90\xe2\x86\x92 / A mudar    L / R abas    + ou B fechar e salvar",
+                 L("\xe2\x86\x91\xe2\x86\x93 escolher    \xe2\x86\x90\xe2\x86\x92 / A mudar    L / R abas    + ou B fechar e salvar",
+                   "\xe2\x86\x91\xe2\x86\x93 choose    \xe2\x86\x90\xe2\x86\x92 / A change    L / R tabs    + or B close and save",
+                   "\xe2\x86\x91\xe2\x86\x93 elegir    \xe2\x86\x90\xe2\x86\x92 / A cambiar    L / R pestañas    + o B cerrar y guardar"),
                  UI_PANEL_W - 20);
     s_version++;
 }
@@ -271,25 +339,18 @@ static void change(int item, int dir, int action) {
         g_settings.fps_cap = step(k_fps, COUNT(k_fps), g_settings.fps_cap, dir);
         gow3_dk_set_vcache("fpscap", g_settings.fps_cap);
         break;
-    case IT_CLOCK_DEFAULT:
-        if (!action) return;
-        g_settings.cpu_mhz = GOW3_DEFAULT_CPU_MHZ;
-        g_settings.gpu_mhz = GOW3_DEFAULT_GPU_MHZ;
-        g_settings.mem_mhz = GOW3_DEFAULT_MEM_MHZ;
+    case IT_CLOCK_MODE:
+        g_settings.clock_mode = g_settings.clock_mode == GOW3_CLOCK_SYSTEM ? GOW3_CLOCK_PROJECT : GOW3_CLOCK_SYSTEM;
         apply_clocks();
-        snprintf(s_status, sizeof(s_status), "Clocks no padrão (%d/%d/%d MHz)", GOW3_DEFAULT_CPU_MHZ, GOW3_DEFAULT_GPU_MHZ, GOW3_DEFAULT_MEM_MHZ);
+        snprintf(s_status, sizeof(s_status), "%s",
+                 g_settings.clock_mode == GOW3_CLOCK_SYSTEM
+                     ? L("Clocks com o sistema (Horizon OC, sys-clk ou o console)", "Clocks left to the system (Horizon OC, sys-clk or the console)",
+                         "Relojes en manos del sistema (Horizon OC, sys-clk o la consola)")
+                     : L("Clocks do projeto: 1785 / 768 / 1600 MHz", "Project clocks: 1785 / 768 / 1600 MHz", "Relojes del proyecto: 1785 / 768 / 1600 MHz"));
         break;
-    case IT_CPU:
-        g_settings.cpu_mhz = step(k_cpu, COUNT(k_cpu), g_settings.cpu_mhz, dir);
-        nx_clock_set_mhz(0, (unsigned)g_settings.cpu_mhz);
-        break;
-    case IT_GPU:
-        g_settings.gpu_mhz = step(k_gpu, COUNT(k_gpu), g_settings.gpu_mhz, dir);
-        nx_clock_set_mhz(1, (unsigned)g_settings.gpu_mhz);
-        break;
-    case IT_MEM:
-        g_settings.mem_mhz = step(k_mem, COUNT(k_mem), g_settings.mem_mhz, dir);
-        nx_clock_set_mhz(2, (unsigned)g_settings.mem_mhz);
+    case IT_CPU: case IT_GPU: case IT_MEM: return; /* shown only */
+    case IT_LANGUAGE:
+        g_settings.language = (g_settings.language + (dir < 0 ? GOW3_LANG_COUNT - 1 : 1)) % GOW3_LANG_COUNT;
         break;
     case IT_DOF:
         g_settings.depth_of_field = !g_settings.depth_of_field;
@@ -320,17 +381,25 @@ static void change(int item, int dir, int action) {
         if (!action) return;
         char name[128];
         const int n = camera_diag_save(name, sizeof(name));
-        if (n > 0) snprintf(s_status, sizeof(s_status), "Gravado: diagnostico/%s (%d quadros)", strrchr(name, '/') + 1, n);
-        else snprintf(s_status, sizeof(s_status), n ? "Não foi possível gravar a câmera" : "Câmera: nada gravado ainda");
+        if (n > 0)
+            snprintf(s_status, sizeof(s_status), L("Gravado: diagnostico/%s (%d quadros)", "Saved: diagnostico/%s (%d frames)",
+                                                   "Guardado: diagnostico/%s (%d cuadros)"), strrchr(name, '/') + 1, n);
+        else
+            snprintf(s_status, sizeof(s_status), "%s", n ? L("Não foi possível gravar a câmera", "Could not save the camera", "No se pudo guardar la cámara")
+                                                         : L("Câmera: nada gravado ainda", "Camera: nothing recorded yet", "Cámara: nada grabado todavía"));
         log_text(s_status);
         return;
     }
-    case IT_RESET_ALL:
+    case IT_RESET_ALL: {
         if (!action) return;
+        const int language = g_settings.language; /* a reset should not change the language under the player */
         gow3_settings_defaults(&g_settings);
+        g_settings.language = language;
         apply_all();
-        snprintf(s_status, sizeof(s_status), "Tudo ao padrão (a resolução vale ao reiniciar)");
+        snprintf(s_status, sizeof(s_status), "%s", L("Tudo ao padrão (a resolução vale ao reiniciar)", "Everything at default (the resolution applies after a restart)",
+                                                     "Todo por defecto (la resolución se aplica al reiniciar)"));
         break;
+    }
     default: return;
     }
     s_dirty = 1;
@@ -400,7 +469,17 @@ void ui_settings_tick(void) {
     } else if (!(held & s_repeat_bits)) {
         s_repeat_bits = 0;
     }
-    if (!press) return;
+    if (!press) {
+        /* the Clock tab shows the rates in use: drawn again every second (a clock manager such as sys-clk applies a
+         * change at its own next tick, after the press that asked for it) */
+        if (s_tab == TAB_CLOCK && now - s_clock_draw_ns >= 1000000000ull) {
+            s_clock_draw_ns = now;
+            mutexLock(&s_lock);
+            render();
+            mutexUnlock(&s_lock);
+        }
+        return;
+    }
     mutexLock(&s_lock);
     const int n = tab_count(s_tab);
     if (press & (HidNpadButton_L | HidNpadButton_ZL)) s_tab = (s_tab + TAB_COUNT - 1) % TAB_COUNT, s_focus = 0, s_status[0] = 0;

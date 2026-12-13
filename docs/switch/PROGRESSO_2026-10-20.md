@@ -5160,3 +5160,22 @@ sessao compara.
 - Ajudantes de compilacao (dk_burst, A258) com padrao 0: os da A258b congelaram o jogo ~27 s num teste de estresse e o
   console de testes roda com 0 desde entao. sdmc:/switch/gow3/dk_burst 1 ou 2, ou live_cmd "burst N", ligam.
 - Nenhum dos dois muda o hash do tradutor: os caches de shader continuam valendo.
+
+## 2026-12-13 — modo de clock, tela inicial e idioma (A309)
+
+- Retorno da comunidade: o overclock do jogo impedia o Horizon OC de valer. Com um gerenciador de clock (sys:clk,
+  hoc:clk...) o jogo mandava o override dele com 1785/768/1600 a cada 3 s, por cima do perfil do usuario.
+- gow3_nx.ini clock_mode: 0 padrao do projeto (como antes), 1 manual: o jogo nao define clocks nem procura o
+  gerenciador, so le as taxas (clkrst). A troca vale na hora: para o manual, o jogo solta o override (sem
+  gerenciador, volta as taxas de quando abriu). O arquivo clock_off antigo vira clock_mode=1.
+- Menu, aba Clock: "Modo de clock" + CPU/GPU/memoria so mostrando a taxa em uso. A aba e redesenhada a cada 1 s (o
+  sys-clk aplica na proxima volta dele) e nx_clock_get_mhz rele o clkrst a cada 0,5 s (antes so o tick de 3 s).
+- Idioma (language: 0 automatico, 1 pt, 2 en, 3 es; automatico = idioma do console, pt/pt-BR -> pt, es/es-419 -> es,
+  o resto en): tela inicial, menu de opcoes, titulos da lista de saves e aviso dos videos bonus. O texto do jogo segue
+  as Opcoes do proprio jogo. gow3_tr(pt, en, es) em gow3_settings.h; cada .c define a sua macro L().
+- Tela inicial reorganizada (Sistema / Jogo / Controles), "OlympusPort v0.1.0-alpha" (GOW3_VERSION vem do
+  APP_VERSION do Makefile), "por devkakau", creditos. Contagem visivel de 30 s (era 10 s): [A] joga, [X] idioma e
+  [-] modo de clock param a contagem. So ASCII (a fonte do console do libnx nao tem acentos).
+- Console (sys-clk 2.0.1 instalado): Manual -> 1020/307/1331 (os do sistema) na tela inicial e no jogo, log "modo
+  manual"; de volta ao padrao, 1785/768/1600. PT/EN/ES na tela inicial e no menu sem estouro de linha. A contagem ate
+  0 abre o jogo. A309d (ca04ad24) instalada; o gow3_nx.ini do usuario ficou igual + clock_mode=0 e language=0.

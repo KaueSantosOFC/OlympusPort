@@ -269,10 +269,16 @@ static void bonus_missing(const char *path) {
     if (s_bonus_notice_at && armTicksToNs(now - s_bonus_notice_at) < 8000000000ULL) return;
     s_bonus_notice_at = now;
     if (g_gow3_log_file) { fprintf(g_gow3_log_file, "[FILE] video bonus fora do SD: %s\n", path); gow3_log_flush(); }
-    ui_notice_show("Vídeo bônus fora do cartão SD",
-                   "Este vídeo não foi copiado (os bônus somam 16 GB). Para assistir,\n"
-                   "copie para o cartão EXEC/CINEMATICS/BONUS*.BSF e\n"
-                   "EXEC/SOUNDS/STREAMS_PS4/CINEMATICS/BONUS*.XVAG.", 6);
+    ui_notice_show(gow3_tr("Vídeo bônus fora do cartão SD", "Bonus video not on the SD card", "Vídeo extra fuera de la tarjeta SD"),
+                   gow3_tr("Este vídeo não foi copiado (os bônus somam 16 GB). Para assistir,\n"
+                           "copie para o cartão EXEC/CINEMATICS/BONUS*.BSF e\n"
+                           "EXEC/SOUNDS/STREAMS_PS4/CINEMATICS/BONUS*.XVAG.",
+                           "This video was not copied (the bonus videos take 16 GB). To watch it,\n"
+                           "copy EXEC/CINEMATICS/BONUS*.BSF and\n"
+                           "EXEC/SOUNDS/STREAMS_PS4/CINEMATICS/BONUS*.XVAG to the card.",
+                           "Este vídeo no se copió (los extras ocupan 16 GB). Para verlo,\n"
+                           "copia a la tarjeta EXEC/CINEMATICS/BONUS*.BSF y\n"
+                           "EXEC/SOUNDS/STREAMS_PS4/CINEMATICS/BONUS*.XVAG."), 6);
 }
 
 static int stat_off(const char *path, struct stat *st, int *err) {
