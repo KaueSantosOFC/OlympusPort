@@ -5259,3 +5259,28 @@ sessao compara.
   luz ~55%, pre-passada (programa 13) ~10%, DOF (programa 50, PS de 226 registradores) 3,3 ms num draw so.
 - Builds: A313 d67cdf25 (gpuperfil), A313b 6d0e5c28 (oclusao ligada, desconto do carimbo), A313c 12e06dc1 (VS
   rapidos), A313d ad3cda3d (quadro do perfil inteiro), instalada.
+
+## 2026-12-14 (continuacao) — A314/A315: escritas no anel de upload (sem ganho, desfeitas)
+
+- Perfil da thread de renderizacao na luta do Helios (amostragem de 100 Hz, janelas da luta): o custo por draw e uma
+  cauda longa, nenhuma funcao passa de ~8%. As escritas no anel de upload (copias dos buffers do jogo + zeros ate 256
+  bytes, ~4,4 MB por quadro) somavam ~9%: memmove 6,2% e os zeros 3,0%.
+- A314: zerar o fim de cada upload com stores NEON proprios em vez do memset (que usa DC ZVA): mesmo custo, 3,0% x
+  2,9%; o caro e escrever em memoria sem cache, nao o jeito de zerar. E set_regs (hle_gnm.c) com um memcpy so: o
+  custo so mudou de lugar (process_pm4 7,1% -> 5,0% + 2,3% de memmove); o caro e ler o fluxo de comandos do jogo.
+- A315: o anel de upload em memoria com cache da CPU, limpo da cache (dkMemBlockFlushCpuCache) antes de cada um dos 5
+  envios a GPU. Imagem correta; o Upload caiu de 1,32 para 0,95 us por draw e a limpeza custou ~0,33 ms por quadro.
+  Mas no A/B na mesma build (arquivo dk_upload_uncached, mesma luta) o custo total por draw ficou igual: 16,32 us
+  com cache x 16,28 sem; as outras fases subiram (texturas). Provavel: 4 MB de escritas com cache por quadro tiram da
+  L2 (2 MB) os dados que o resto do draw usa. A comparacao anterior (16,80 -> 16,34) era entre builds e sessoes
+  diferentes e enganou. O memmove que sobra (6,3%) e a leitura dos buffers do jogo, nao a escrita.
+- Tudo desfeito; fica o registro. O que sobra caro: as buscas de faixa de vertices (CachedRangeFor/RangeLookup: duas
+  faltas de cache dependentes por buffer, ~2,8%), a verificacao densa das texturas (TextureDense ~3,2%, poderia ir
+  para uma thread no nucleo 3) e a leitura dos buffers do jogo. Para segurar 30 fps na luta falta ~10% do quadro;
+  cortes de 1-3% somam devagar e sao dificeis de medir (a luta varia 1-2 fps entre rodadas): dividir a gravacao dos
+  draws entre threads e o passo maior.
+- Para medir: A/B so na mesma build (live_cmd ou arquivo de opcao), nunca entre builds. bench_luta.py: o save
+  "Cidade de Olimpia" nem sempre comeca na caverna (as vezes ja na luta, e ai o --entrar passa do ponto); "Reiniciar
+  do ultimo checkpoint" no menu de pausa volta para a borda acima da praca. O menu principal as vezes perde o
+  primeiro botao, e o video de abertura as vezes so pula com B e depois +. Conferir com captura.
+- Builds: A314 973371e5, A315 90b76b77, A315b 074ab865 (so o anel com cache, usada no A/B).
