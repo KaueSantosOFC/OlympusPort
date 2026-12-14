@@ -3,10 +3,14 @@
 by himself (a combo of Y = Square and X = Triangle, the stick pushed now and then so he turns to the enemies), FPS
 read from live.txt. Run from the repo root, with the game in a fight (the opening one: its enemies keep coming).
 
-    bench_luta.py <seconds> [--ab "A | B"] [--sem-vida]
+    bench_luta.py <seconds> [--ab "A | B"] [--sem-vida] [--cmd "linha"] [--entrar]
 
 --ab "A | B"   an in-game A/B (abcmd 6) over the same stretch, the console's own count of each side's frames
 --sem-vida     leaves "vidainf" alone (otherwise it is set to 3 at the start and back to 0 at the end)
+--cmd "linha"  one more live_cmd line at the start (e.g. "gpuperfil 60"; sys-botbase serves one client at a time)
+--entrar       right after loading the "Cidade de Olimpia" save (4th in the list): Kratos starts by a cave; out of it
+               (left, then forward until a short cutscene), then a double jump gliding forward lands in the plaza
+               where the Helios fight is (2026-12-14). Check with a screenshot that the fight is on.
 
 Local testing only: the controller sys-botbase attaches is a virtual one; the player can put the real one down."""
 import os
@@ -29,6 +33,22 @@ def fps_lines(text):
     return [(int(m.group(1)), float(m.group(2))) for m in re.finditer(r'\[FPS\] t=(\d+)s frame \d+: ([\d.]+) fps', text)]
 
 
+def entrar(pad):
+    """From the save's cave to the Helios fight's plaza (the camera turns sideways after the first steps)"""
+    pad.send('setStick LEFT -0x7FFF 0x0000')
+    time.sleep(5)
+    pad.send('setStick LEFT 0x0000 0x7FFF')  # forward: out of the cave, a short cutscene, then the rocks
+    time.sleep(6)
+    pad.send('click B')  # Cross: jump, again and held: glide
+    time.sleep(0.35)
+    pad.send('press B')
+    time.sleep(2.5)
+    pad.send('release B')
+    time.sleep(1.0)
+    pad.send('setStick LEFT 0x0000 0x0000')
+    time.sleep(32)  # the titan's cutscene, then the landing in the plaza (tested 2026-12-14: the fight on by then)
+
+
 def main():
     args = sys.argv[1:]
     if not args:
@@ -36,12 +56,18 @@ def main():
     seconds = float(args[0])
     ab = args[args.index('--ab') + 1] if '--ab' in args else None
     vida = '--sem-vida' not in args
+    extra = args[args.index('--cmd') + 1] if '--cmd' in args else None
     pad = files = Bot(IP, timeout=60)  # one connection (sys-botbase serves one client): buttons and files
+    if '--entrar' in args:
+        entrar(pad)
     if vida:
         put_cmd(files, 'vidainf 3')
         time.sleep(4)
     if ab:
         put_cmd(files, f'abcmd 6 {ab}')
+        time.sleep(4)
+    if extra:
+        put_cmd(files, extra)
         time.sleep(4)
     seen = {}
     # live.txt also keeps some lines from the session's start: only windows after this point count

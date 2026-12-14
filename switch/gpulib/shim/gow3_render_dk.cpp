@@ -511,6 +511,7 @@ struct PassStamp {
     uint32_t draws;
     uint32_t vertices; /* captured frame: the draw's vertex count */
     uint8_t kind = 0xff; /* captured frame, a draw: DrawKind */
+    uint16_t light_turns = 0; /* captured frame, a draw: light loop turns per vertex (LightCullApply), 0 none */
 };
 /* A draw by its depth state (log 179: is the far scenery drawn over the pre-pass or by itself?) */
 enum DrawKind : uint8_t { KindEqual, KindDepthWrite, KindDepthTest, KindNoDepth, DrawKinds };
@@ -523,6 +524,27 @@ std::unordered_map<uint64_t, PassTotal> g_pass_total;
 /* the frame captured with L+R+ZL+ZR has a stamp before every draw: its GPU time per program goes
  * to the log on its own (log 129: the main pass costs ~50 us a draw whatever the resolution) */
 bool g_draw_stamps[2] = {};
+/* live_cmd "gpuperfil N" (2026-12-14): N frames, one every 30, measured draw by draw with a barrier (wait for idle)
+ * before each stamp, so a draw's time is its own work and not the command processor running ahead; the GPU time summed
+ * by program, by kind of draw and by light loops, in the log and in sdmc:/switch/gow3/gpuperfil.tsv (tools/gpu_perfil.py).
+ * The barriers serialize the frame: the sum of the draws is more than the frame takes normally, the shares are what
+ * counts. Only those frames carry the barriers, and they go to the GPU whole at the present (no partial kick: the GPU
+ * waiting for the CPU's next kick fell in some draw's time). Their GPU time against the normal frames' tells whether
+ * the GPU is the limit: in the Helios fight (2026-12-14) the GPU thread's recording was (28-34 ms of submit). */
+int g_perfil_target = 0, g_perfil_done = 0;
+std::atomic<int> g_perfil_request{-1}; /* set by the command (the watchdog's thread), taken at the frame's start */
+bool g_perfil_capture = false;   /* the frame being recorded is one of them */
+bool g_perfil_slot[2] = {};      /* the slot's frame is one of them */
+uint16_t g_draw_light_turns = 0; /* the current draw's, from LightCullApply */
+constexpr uint64_t PerfilCalibKey = 0xb0000000000000c1ull;
+constexpr int PerfilCalibStamps = 16;
+struct PerfilProg {
+    double ns = 0, zero_ns = 0, kind_ns[4] = {};
+    uint64_t draws = 0, vertices = 0, samples = 0, turns = 0, zero = 0, kind_draws[4] = {};
+};
+std::unordered_map<uint32_t, PerfilProg> g_perfil_prog;
+double g_perfil_other_ns = 0, g_perfil_frame_ns = 0, g_perfil_calib_ns = 0;
+uint64_t g_perfil_calib_n = 0;
 /* sdmc:/switch/gow3/dk_gpu_prof: a full barrier before every stamp, so a stamp waits for the work
  * before it to finish. Without it a timestamp is written when the command processor reaches it
  * (log 135: ~60 ms "of GPU" while the CPU waited ~85 ms for the frame's fence). Slower. */
@@ -715,7 +737,7 @@ const OcclEntry* OcclFind(uint64_t key, bool& carried) {
     return nullptr;
 }
 
-void MarkPass(uint64_t key, const char* name, uint32_t vertices = 0, uint8_t kind = 0xff);
+void MarkPass(uint64_t key, const char* name, uint32_t vertices = 0, uint8_t kind = 0xff, uint16_t light_turns = 0);
 uint64_t g_render_pass_key = 0; /* the targets bound: draws after a dispatch go back to it */
 int g_slot = 0;
 bool g_upload_full_reported = false, g_cmd_full_reported = false;
@@ -1896,6 +1918,7 @@ struct DkProgram {
      * Gow3LightCull::CheckShader, -1 refused; the VS buffers of the counts block and of the lights,
      * the block's word that selects the skinned position (-1 none) */
     int8_t lc_state = 0;
+    bool lc_no_saved = false; /* its saved check named a faster VS missing on the SD: checked again (2026-12-14) */
     uint8_t lc_tries = 0;
     int lc_block = -1, lc_lights = -1, lc_flag = -1;
     uint64_t lc_retry_frame = 0;
@@ -2884,11 +2907,17 @@ struct FastVsJob {
     std::string error;
     int from_disk = 0, ms = 0;
     std::atomic<bool> done{false};
+    /* the light check kept on the SD once this VS is compiled (2026-12-14). It was kept at the check: a session that
+     * ended before the compile (it waits for an empty UAM queue) left a record without its module, and the program
+     * without the faster VS in every later session (91 of 403 in the Helios fight: "nao esta no SD") */
+    uint64_t save_vs = 0, save_fast = 0;
+    int8_t save_block = -1, save_lights = -1;
+    int32_t save_flag = -1;
 };
 std::deque<std::shared_ptr<FastVsJob>> g_fast_jobs; /* under g_uam_jobs_lock */
 /* live_cmd "luzrapida 0|1" binds them or not; sdmc:/switch/gow3/dk_sem_luzrapida: not even made */
 bool g_fast_lights = true, g_fast_lights_make = true;
-uint32_t g_fast_ready = 0, g_fast_queued = 0, g_fast_other_hash = 0, g_fast_refused = 0, g_fast_failed = 0;
+uint32_t g_fast_ready = 0, g_fast_queued = 0, g_fast_other_hash = 0, g_fast_refused = 0, g_fast_failed = 0, g_fast_regen = 0;
 /* the translation cache's modules read at start (PreloadModules), shown next to the frame rate */
 std::atomic<uint32_t> g_preload_done{0}, g_preload_total{0};
 
@@ -4754,17 +4783,23 @@ void LcSavedLoad() {
 }
 
 void LcSavedPut(uint64_t vs, const LcSaved& s) {
-    if (!vs || !g_lc_saved_file || g_lc_saved.count(vs)) return;
+    if (!vs || !g_lc_saved_file) return;
+    const auto known = g_lc_saved.find(vs);
+    if (known != g_lc_saved.end() && known->second.fast == s.fast && known->second.state == s.state) return;
     g_lc_saved[vs] = s;
     const LcRecord r{vs, s.fast, s.state, s.block, s.lights, 0, s.flag};
     gpu_sd_write(g_lc_saved_file, &r, sizeof(r), 1);
     g_lc_saved_new++;
 }
 
-void QueueFastVs(DkProgram& p, std::string src, uint64_t hash) {
+void QueueFastVs(DkProgram& p, std::string src, uint64_t hash, uint64_t save_vs = 0, const LcSaved* save = nullptr) {
     auto fj = std::make_shared<FastVsJob>();
     fj->src = std::move(src);
     fj->hash = hash;
+    if (save_vs && save) {
+        fj->save_vs = save_vs, fj->save_fast = save->fast;
+        fj->save_block = save->block, fj->save_lights = save->lights, fj->save_flag = save->flag;
+    }
     p.fast_job = fj;
     {
         std::lock_guard<std::mutex> lock(g_uam_jobs_lock);
@@ -4777,6 +4812,7 @@ void QueueFastVs(DkProgram& p, std::string src, uint64_t hash) {
 /* The saved check of p's VS taken (true), or none */
 bool LcSavedApply(DkProgram& p) {
     if (!g_lc_saved_loaded) LcSavedLoad();
+    if (p.lc_no_saved) return false;
     const uint64_t vs = p.module[StageVs];
     auto it = vs ? g_lc_saved.find(vs) : g_lc_saved.end();
     if (it == g_lc_saved.end()) return false;
@@ -4826,9 +4862,11 @@ void LightCullCollect() {
             /* A277: its faster VS, only when the checked GLSL is the program's own VS (same module hash) */
             const bool own_vs = j.vs_hash && j.vs_hash == p.module[StageVs];
             /* A282: kept by that hash, the faster VS by its module's (BuildModule saves it on the SD card) */
-            if (own_vs) LcSavedPut(j.vs_hash, {j.fast_vs.empty() ? 0 : SourceHash(j.fast_vs, StageVs), 2, int8_t(p.lc_block), int8_t(p.lc_lights), p.lc_flag});
-            if (g_fast_lights_make && !j.fast_vs.empty() && own_vs && !p.fast_job && !p.has_fast) {
-                QueueFastVs(p, std::move(j.fast_vs), 0);
+            const LcSaved rec{j.fast_vs.empty() ? 0 : SourceHash(j.fast_vs, StageVs), 2, int8_t(p.lc_block), int8_t(p.lc_lights), p.lc_flag};
+            const bool make_fast = g_fast_lights_make && !j.fast_vs.empty() && own_vs && !p.fast_job && !p.has_fast;
+            if (own_vs && !make_fast) LcSavedPut(j.vs_hash, rec); /* with a faster VS to make: once it is compiled */
+            if (make_fast) {
+                QueueFastVs(p, std::move(j.fast_vs), 0, j.vs_hash, &rec);
             } else if (g_fast_lights_make && !j.fast_vs.empty()) {
                 if (g_fast_other_hash++ < 8) {
                     char h[200];
@@ -5173,6 +5211,7 @@ void LightCullProgram(DkProgram& p, const Regs& regs) {
 /* The draw's lights cut to those within reach of its box (after BindVertexInputs: the block and the
  * lights bound by BindStageBuffers are bound again, as copies) */
 void LightCullApply(const DkProgram& p, uint32_t vertex_offset, uint32_t vertices, uint32_t invocations, uint32_t instances) {
+    g_draw_light_turns = 0;
     if (!g_lc.block) return;
     const uint32_t* w = g_lc.block;
     const uint32_t c1 = w[36], c2 = w[40], c3 = w[44];
@@ -5183,6 +5222,7 @@ void LightCullApply(const DkProgram& p, uint32_t vertex_offset, uint32_t vertice
     uint32_t kept[3] = {c1, c2 - c1, c3 - c2};
     auto done = [&] {
         g_lcs.new_iter += (2.0 * (kept[0] + kept[1]) + kept[2]) * invocations;
+        g_draw_light_turns = uint16_t(std::min<uint32_t>(2 * (kept[0] + kept[1]) + kept[2], 0xffff)); /* gpuperfil */
         g_lcs.new_lights += kept[0] + kept[1] + kept[2];
     };
     const int bi = p.lc_block, li = p.lc_lights;
@@ -7199,7 +7239,7 @@ void BindTargets(Target* color[4], DkImageFormat formats[4], Target* depth) {
     g_scissor_cut = 0;
 }
 
-void MarkPass(uint64_t key, const char* name, uint32_t vertices, uint8_t kind) {
+void MarkPass(uint64_t key, const char* name, uint32_t vertices, uint8_t kind, uint16_t light_turns) {
     auto& passes = g_pass[g_slot];
     if (!g_slots[g_slot].stamped || passes.size() >= MaxPassStamps) return;
     /* the captured frame's stamps count the samples that passed the depth test too (the report's
@@ -7207,12 +7247,124 @@ void MarkPass(uint64_t key, const char* name, uint32_t vertices, uint8_t kind) {
     /* Primitives (a wait for idle), not Full: Full also turns the list's prefetch off, a list split
      * each time, and ~2500 of them in Hades' captured frame failed the channel's kickoff at
      * dkQueueFlush (frame 7800, session 217) */
-    if (g_gpu_prof) dkCmdBufBarrier(g_cmd, DkBarrier_Primitives, 0);
+    if (g_gpu_prof || (g_draw_stamps[g_slot] && g_perfil_slot[g_slot])) dkCmdBufBarrier(g_cmd, DkBarrier_Primitives, 0);
     dkCmdBufReportCounter(g_cmd, g_draw_stamps[g_slot] ? DkCounter_SamplesPassed : DkCounter_Timestamp,
                           StampGpu(g_slot) + 64 + passes.size() * 16);
-    passes.push_back({key, 0, vertices, kind});
+    passes.push_back({key, 0, vertices, kind, light_turns});
     auto& known = g_pass_names[key];
     if (known.empty()) known = name;
+}
+
+/* gpuperfil: the profile's report, in the log and in sdmc:/switch/gow3/gpuperfil.tsv (tools/gpu_perfil.py reads it).
+ * Each draw's time less the fixed cost of a stamp (a wait for idle and a report with nothing between, measured at
+ * the frame's start): what is left is the draw's own work, the pipeline's fill and drain included */
+void PerfilReport() {
+    const double frames = std::max(1, g_perfil_done);
+    const double base = g_perfil_calib_n ? g_perfil_calib_ns / double(g_perfil_calib_n) : 0.0;
+    const auto net = [&](double ns, uint64_t draws) { return std::max(0.0, ns - base * double(draws)); };
+    std::unordered_map<uint32_t, const DkProgram*> by_number;
+    for (const auto& [key, prog] : g_programs) by_number[prog->number] = prog.get();
+    struct Row {
+        uint32_t number;
+        const PerfilProg* e;
+        double net;
+    };
+    std::vector<Row> list;
+    double raw_ns = 0, net_ns = 0, zero_ns = 0, lit_ns = 0, fast_ns = 0, kind_ns[DrawKinds] = {};
+    uint64_t draws = 0, lit_vertices = 0, lit_turns = 0, zero = 0;
+    for (const auto& [number, e] : g_perfil_prog) {
+        const double n = net(e.ns, e.draws);
+        list.push_back({number, &e, n});
+        raw_ns += e.ns, net_ns += n, zero_ns += net(e.zero_ns, e.zero), draws += e.draws, zero += e.zero;
+        for (int k = 0; k < DrawKinds; k++) kind_ns[k] += net(e.kind_ns[k], e.kind_draws[k]);
+        const auto it = by_number.find(number);
+        if (it != by_number.end() && it->second->lc_state == 2) {
+            lit_ns += n, lit_vertices += e.vertices, lit_turns += e.turns;
+            if (it->second->has_fast) fast_ns += n;
+        }
+    }
+    std::sort(list.begin(), list.end(), [](const Row& x, const Row& y) { return x.net > y.net; });
+    const auto ms = [&](double ns) { return ns / frames / 1e6; };
+    const double share = net_ns > 0 ? 100.0 / net_ns : 0;
+    char b[512];
+    std::snprintf(b, sizeof(b), "[deko3d] gpuperfil: %d quadros; GPU %.1f ms/quadro com as esperas; draws %.1f ms medidos (%.0f draws), "
+                  "%.1f ms sem o custo fixo do carimbo (%.1f us cada, %llu medidos); o resto (troca de alvo, copias, compute) %.1f ms",
+                  g_perfil_done, ms(g_perfil_frame_ns), ms(raw_ns), draws / frames, ms(net_ns), base / 1e3, (unsigned long long)g_perfil_calib_n,
+                  ms(g_perfil_other_ns));
+    Log(b);
+    std::snprintf(b, sizeof(b), "[deko3d] gpuperfil por tipo (liquido): EQUAL sobre a pre-passada %.1f ms, escrevendo profundidade %.1f, testando sem "
+                  "escrever %.1f, sem profundidade %.1f; draws sem amostra %.1f ms (%.0f draws); VS com laco de luz %.1f ms (%.0f%%; %.1f ms com o "
+                  "VS rapido), %.0f mil vertices, %.1f voltas por vertice", ms(kind_ns[KindEqual]), ms(kind_ns[KindDepthWrite]),
+                  ms(kind_ns[KindDepthTest]), ms(kind_ns[KindNoDepth]), ms(zero_ns), zero / frames, ms(lit_ns), lit_ns * share, ms(fast_ns),
+                  lit_vertices / frames / 1000, lit_vertices ? double(lit_turns) / lit_vertices : 0.0);
+    Log(b);
+    std::string line = "[deko3d] gpuperfil, programas mais caros (liquido):";
+    FILE* tsv = std::fopen("sdmc:/switch/gow3/gpuperfil.tsv", "w");
+    if (tsv) {
+        std::fprintf(tsv, "# gpuperfil quadros=%d gpu_ms=%.3f draws_ms=%.3f liquido_ms=%.3f carimbo_us=%.3f resto_ms=%.3f\n", g_perfil_done,
+                     ms(g_perfil_frame_ns), ms(raw_ns), ms(net_ns), base / 1e3, ms(g_perfil_other_ns));
+        std::fprintf(tsv, "programa\tms\tpct\tdraws\tvertices\tamostras\tvoltas_luz\tsem_amostra\tms_sem_amostra\tms_equal\tms_escreve\tms_testa\t"
+                          "ms_sem_prof\tlaco_luz\tvs_rapido\tvs_regs\tps_regs\tvs_code\tps_code\tefeito\tms_medido\n");
+    }
+    static const char* kinds[DrawKinds] = {"EQUAL", "escreve", "testa", "sem prof"};
+    for (size_t i = 0; i < list.size(); i++) {
+        const uint32_t number = list[i].number;
+        const PerfilProg& e = *list[i].e;
+        const auto it = by_number.find(number);
+        const DkProgram* prog = it != by_number.end() ? it->second : nullptr;
+        double kn[DrawKinds];
+        for (int k = 0; k < DrawKinds; k++) kn[k] = net(e.kind_ns[k], e.kind_draws[k]);
+        const int dominant = int(std::max_element(e.kind_ns, e.kind_ns + DrawKinds) - e.kind_ns);
+        const double turns = e.vertices ? double(e.turns) / e.vertices : 0;
+        if (i < 20) {
+            char t[24] = "";
+            if (turns > 0) std::snprintf(t, sizeof(t), " luz %.1f", turns);
+            std::snprintf(b, sizeof(b), " | %u: %.2f ms (%.0f%%) %.0f draws %.0f mil vert %.0f mil amostras%s %s", number, ms(list[i].net),
+                          list[i].net * share, e.draws / frames, e.vertices / frames / 1000, e.samples / frames / 1000, t, kinds[dominant]);
+            line += b;
+        }
+        if (tsv)
+            std::fprintf(tsv, "%u\t%.4f\t%.2f\t%.2f\t%.0f\t%.0f\t%.2f\t%.2f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%d\t%d\t%u\t%u\t%016llx\t%016llx\t%u\t%.4f\n",
+                         number, ms(list[i].net), list[i].net * share, e.draws / frames, e.vertices / frames, e.samples / frames, turns,
+                         e.zero / frames, ms(net(e.zero_ns, e.zero)), ms(kn[KindEqual]), ms(kn[KindDepthWrite]), ms(kn[KindDepthTest]),
+                         ms(kn[KindNoDepth]), prog && prog->lc_state == 2, prog && prog->has_fast, prog ? prog->gprs[StageVs] : 0u,
+                         prog ? prog->gprs[StagePs] : 0u, (unsigned long long)(prog ? prog->vs_code : 0),
+                         (unsigned long long)(prog ? prog->ps_code : 0), prog ? unsigned(prog->effect) : 0u, ms(e.ns));
+    }
+    Log(line);
+    if (tsv) std::fclose(tsv);
+    Log(std::string("[deko3d] gpuperfil: ") + (tsv ? "tabela em sdmc:/switch/gow3/gpuperfil.tsv" : "a tabela nao pode ser gravada no SD"));
+    g_perfil_target = g_perfil_done = 0;
+    g_perfil_prog.clear();
+}
+
+/* gpuperfil: a measured frame's stamps summed (each until the next stamp, the last until the frame's end) */
+void PerfilFrame(const std::vector<PassStamp>& passes, const volatile uint64_t* st) {
+    const auto at = [&](size_t i, int word) { return uint64_t(st[(64 + i * 16) / 8 + word]); };
+    for (size_t i = 0; i < passes.size(); i++) {
+        const uint64_t t0 = at(i, 1), t1 = i + 1 < passes.size() ? at(i + 1, 1) : uint64_t(st[3]);
+        if (t1 < t0 || t1 - t0 > 1000000000ull) continue;
+        const double ns = double(GpuNs(t1 - t0));
+        const PassStamp& ps = passes[i];
+        if (ps.key == PerfilCalibKey) {
+            g_perfil_calib_ns += ns, g_perfil_calib_n++;
+            continue;
+        }
+        if (ps.key >> 61 != 5) { /* 0xa...: a draw; the others are target changes, copies, dispatches */
+            g_perfil_other_ns += ns;
+            continue;
+        }
+        PerfilProg& e = g_perfil_prog[uint32_t(ps.key & 0xffffffff)];
+        e.ns += ns, e.draws++, e.vertices += ps.vertices, e.turns += uint64_t(ps.light_turns) * ps.vertices;
+        if (ps.kind < DrawKinds) e.kind_ns[ps.kind] += ns, e.kind_draws[ps.kind]++;
+        if (i + 1 < passes.size()) {
+            const uint64_t samples = at(i + 1, 0) - at(i, 0);
+            e.samples += samples;
+            if (!samples) e.zero++, e.zero_ns += ns;
+        }
+    }
+    if (st[3] > st[1]) g_perfil_frame_ns += double(GpuNs(st[3] - st[1]));
+    if (++g_perfil_done >= g_perfil_target) PerfilReport();
 }
 
 /* CPU time of each phase of the draws (system counter, 19.2 MHz), for the [GPU TEMPO] report */
@@ -7565,6 +7717,7 @@ void BeginFrame() {
         dkCmdBufReportCounter(g_cmd, DkCounter_Timestamp, StampGpu(g_slot));
         g_slots[g_slot].stamped = true;
         g_pass[g_slot].clear();
+        g_perfil_slot[g_slot] = false;
     }
     dkCmdBufBindImageDescriptorSet(g_cmd, g_image_desc_gpu, MaxImageDescriptors);
     dkCmdBufBindSamplerDescriptorSet(g_cmd, g_sampler_desc_gpu, MaxSamplerDescriptors);
@@ -7651,7 +7804,7 @@ void EndFrame() {
          * live_cmd.txt for the old measure */
         if (g_gpu_prof || g_end_barrier) dkCmdBufBarrier(g_cmd, DkBarrier_Full, 0);
         dkCmdBufReportCounter(g_cmd, DkCounter_Timestamp, StampGpu(g_slot) + 16);
-        if (g_draw_stamps[g_slot]) {
+        if (g_draw_stamps[g_slot] && !g_perfil_slot[g_slot]) {
             char b[160];
             std::snprintf(b, sizeof(b), "[deko3d] frame capturado enviado: frame %llu, %zu carimbos, %u KB de comandos", (unsigned long long)g_frame,
                           g_pass[g_slot].size(), s.cmd_used >> 10);
@@ -7778,7 +7931,10 @@ void EndFrame() {
                     tot.draws += passes[i].draws;
                     tot.frames++;
                 }
-                if (g_draw_stamps[g_slot]) {
+                if (g_draw_stamps[g_slot] && g_perfil_slot[g_slot]) {
+                    g_draw_stamps[g_slot] = g_perfil_slot[g_slot] = false;
+                    PerfilFrame(passes, st);
+                } else if (g_draw_stamps[g_slot]) {
                     g_draw_stamps[g_slot] = false;
                     std::vector<std::pair<uint64_t, PassTotal>> sorted(frame.begin(), frame.end());
                     std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second.ns > b.second.ns; });
@@ -7879,6 +8035,7 @@ void EndFrame() {
                 /* a captured frame thrown away (Hades with dk_gpu_prof: no report from frames
                  * 5400 and 6000): its stamps and the fence's result, then the next one tried */
                 g_draw_stamps[g_slot] = false;
+                g_perfil_slot[g_slot] = false;
                 char b[240];
                 std::snprintf(b, sizeof(b), "[deko3d] falha no frame capturado: inicio %llu fim %llu (%lld), %zu carimbos, espera %d em %.1f ms, comandos %u KB",
                               (unsigned long long)st[1], (unsigned long long)st[3], (long long)(st[3] - st[1]), g_pass[g_slot].size(),
@@ -8542,8 +8699,17 @@ extern "C" void gow3_dk_draw(const uint32_t* raw, const Gow3Draw* d) {
         if (fj.error.empty() && LoadShader(p->vs_fast, fj.dksh)) {
             p->has_fast = true;
             g_fast_ready++;
+            if (fj.save_vs) LcSavedPut(fj.save_vs, {fj.save_fast, 2, fj.save_block, fj.save_lights, fj.save_flag});
             std::snprintf(b, sizeof(b), "[deko3d] luzes rapidas: programa %u com o VS rapido (%d ms%s, %zu bytes)", p->number, fj.ms,
                           fj.from_disk ? ", do SD" : "", fj.dksh.size());
+        } else if (fj.hash && !p->lc_no_saved) {
+            /* the saved check's faster VS is not on the SD: the program checked again, which makes it (and keeps it) */
+            p->lc_no_saved = true;
+            p->lc_state = 0;
+            p->lc_retry_frame = g_frame + 30;
+            g_fast_regen++;
+            std::snprintf(b, sizeof(b), "[deko3d] luzes rapidas: programa %u: o VS rapido salvo nao esta no SD; verificado de novo para gera-lo",
+                          p->number);
         } else {
             g_fast_failed++;
             std::snprintf(b, sizeof(b), "[deko3d] luzes rapidas: programa %u: VS rapido falhou (%.120s)", p->number, fj.error.c_str());
@@ -8679,13 +8845,17 @@ extern "C" void gow3_dk_draw(const uint32_t* raw, const Gow3Draw* d) {
     if (((g_tracing && !g_burst_tracing) || g_auto_stamp) && g_stamp_mem) {
         if (!g_draw_stamps[g_slot]) dkCmdBufResetCounter(g_cmd, DkCounter_SamplesPassed);
         g_draw_stamps[g_slot] = true;
+        if (g_perfil_capture && !g_perfil_slot[g_slot]) {
+            g_perfil_slot[g_slot] = true;
+            for (int k = 0; k < PerfilCalibStamps; k++) MarkPass(PerfilCalibKey, "calibracao do gpuperfil");
+        }
         char name[160];
         std::snprintf(name, sizeof(name), "programa %u (VS %u regs%s, PS %u regs%s, alvo 0x%llx)", p->number, p->gprs[StageVs],
                       p->scratch[StageVs] ? " +spill" : "", p->gprs[StagePs], p->scratch[StagePs] ? " +spill" : "",
                       (unsigned long long)regs.color_buffers[0].Address());
         const auto& dc = regs.depth_control;
         const uint8_t kind = !dc.depth_enable ? KindNoDepth : dc.depth_write_enable ? KindDepthWrite : u32(dc.depth_func) == 2 ? KindEqual : KindDepthTest;
-        MarkPass(0xa000000000000000ull | p->number, name, d->count * instances, kind);
+        MarkPass(0xa000000000000000ull | p->number, name, d->count * instances, kind, p->lc_state == 2 ? g_draw_light_turns : 0);
     }
     if (g_top_cut > 0.f || g_scissor_cut) {
         const auto& dc = regs.depth_control;
@@ -8724,7 +8894,7 @@ extern "C" void gow3_dk_draw(const uint32_t* raw, const Gow3Draw* d) {
             g_occl_after_main = true;
         }
     }
-    if (g_occl_mode && g_occl_mem && !g_draw_stamps[g_slot] && d->indexed && index_addr) {
+    if (g_occl_mode && g_occl_mem && (!g_draw_stamps[g_slot] || g_perfil_slot[g_slot]) && d->indexed && index_addr) {
         const auto& dc = regs.depth_control;
         const uint32_t region = OcclRegion();
         uint64_t key = 1469598103934665603ull;
@@ -8847,7 +9017,9 @@ extern "C" void gow3_dk_draw(const uint32_t* raw, const Gow3Draw* d) {
         g_occl_open = false;
         if (occl_kind == 2) gow3dk_set_render_enable(g_cmd, 0, Gow3RenderAlways), g_occl_conditioned++;
     }
-    if (g_flush_draws > 0 && ++g_draws_since_flush >= g_flush_draws) KickPartial();
+    /* gpuperfil's frames go whole at the present: a partial kick lets the GPU run dry until the next one, and that
+     * wait fell in some draw's time */
+    if (g_flush_draws > 0 && !g_perfil_slot[g_slot] && ++g_draws_since_flush >= g_flush_draws) KickPartial();
     if (!g_pass[g_slot].empty()) g_pass[g_slot].back().draws++;
     if (!g_dk_debug) p->draws++;
     clock.Mark(PhaseCall);
@@ -9466,6 +9638,11 @@ extern "C" void gow3_dk_set_vcache(const char* what, int value) {
         Log("[deko3d] ajudantes de compilacao: " + std::to_string(g_burst_helpers));
         return;
     }
+    if (!std::strcmp(what, "gpuperfil")) {
+        g_perfil_request.store(std::max(0, std::min(value, 600)));
+        Log("[deko3d] gpuperfil " + std::to_string(value) + ": um quadro medido draw a draw a cada 30");
+        return;
+    }
     if (!std::strcmp(what, "skipfx")) {
         Log("[deko3d] skipfx " + std::to_string(value) + " (antes: " + std::to_string(g_skip_fx) + ", " + std::to_string(g_fx_skipped) +
             " draws deixados de fora)");
@@ -9660,7 +9837,14 @@ extern "C" int gow3_dk_present(uint64_t address, uint32_t width, uint32_t height
     static int stamp_retries;
     const bool stamp_retry = g_auto_stamp && !g_draw_stamps[g_slot] && stamp_retries < 4;
     stamp_retries = stamp_retry ? stamp_retries + 1 : 0;
-    g_auto_stamp = g_auto_stamp_on && g_stamp_mem && (g_frame % 600 == 0 || stamp_retry) && !g_tracing;
+    if (const int want = g_perfil_request.exchange(-1); want >= 0) {
+        g_perfil_target = want, g_perfil_done = 0;
+        g_perfil_prog.clear();
+        g_perfil_other_ns = g_perfil_frame_ns = g_perfil_calib_ns = 0;
+        g_perfil_calib_n = 0;
+    }
+    g_perfil_capture = g_perfil_target > g_perfil_done && g_stamp_mem && !g_tracing && (g_frame % 30 == 0 || (stamp_retry && g_perfil_capture));
+    g_auto_stamp = (g_auto_stamp_on && g_stamp_mem && (g_frame % 600 == 0 || stamp_retry) && !g_tracing) || g_perfil_capture;
     if (g_auto_stamp_on && g_stamp_mem && g_frame % 600 == 0)
         Log("[deko3d] frame capturado pedido: frame " + std::to_string(g_frame + 1) + (g_tracing ? " (trace ativo: nao)" : ""));
     if (!(g_frame % 600)) Log(Gow3Common::MetaSummary());
@@ -9831,8 +10015,9 @@ extern "C" int gow3_dk_present(uint64_t address, uint32_t width, uint32_t height
                               t.invocations ? t.new_iter / t.invocations : 0.0, t.invocations / 300000.0, g_boxes.size());
                 Log(up);
                 std::snprintf(up, sizeof(up), "[deko3d] luzes rapidas (luzrapida %d): %u programas com o VS rapido, %u na fila, %u com outro GLSL, "
-                              "%u recusados, %u falharam; verificacoes do SD: %llu usadas, %llu novas, %zu no arquivo", int(g_fast_lights), g_fast_ready,
-                              g_fast_queued - g_fast_ready - g_fast_failed, g_fast_other_hash, g_fast_refused, g_fast_failed,
+                              "%u recusados, %u falharam, %u sem o modulo no SD (verificados de novo); verificacoes do SD: %llu usadas, %llu novas, "
+                              "%zu no arquivo", int(g_fast_lights), g_fast_ready,
+                              g_fast_queued - g_fast_ready - g_fast_failed - g_fast_regen, g_fast_other_hash, g_fast_refused, g_fast_failed, g_fast_regen,
                               (unsigned long long)g_lc_saved_hits, (unsigned long long)g_lc_saved_new, g_lc_saved.size());
                 Log(up);
             }

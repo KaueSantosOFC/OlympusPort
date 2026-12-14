@@ -5228,3 +5228,34 @@ sessao compara.
 - Erro evitado: o game_hooks.py da arvore de trabalho tem os ganchos de diagnostico do som (A307, scream_log.c), que
   nao estao no repositorio publico; copiado para out/verif_publico o link falhou. O publico leva so o do push kick.
 - A312 (dfc24c90, instalada, out/builds/A312_caes_pushkick_dfc24c90).
+
+## 2026-12-14 (continuacao) — gpuperfil: tempo de GPU por programa, VS rapidos que se perdiam e quem segura a luta (A313)
+
+- Ferramenta nova: live_cmd "gpuperfil N" mede N quadros (um a cada 30) draw a draw: um carimbo com espera pela GPU
+  ociosa antes de cada draw (so nesses quadros), a oclusao pela pre-passada funcionando como sempre e o quadro enviado
+  inteiro no present (sem envio parcial: a GPU esperando o proximo envio caia no tempo de algum draw). No inicio de
+  cada um, 16 carimbos vazios medem o custo fixo do carimbo (0,7 us), descontado de cada draw. Soma por programa, por
+  tipo de draw (EQUAL, escrevendo/testando profundidade, sem profundidade), draws sem amostra e o laco de luz (voltas
+  por vertice de LightCullApply, VS rapido ou nao). Log "[deko3d] gpuperfil..." e sdmc:/switch/gow3/gpuperfil.tsv;
+  tools/gpu_perfil.py baixar|mostrar|comparar (compara dois .tsv casando os programas pelo codigo).
+- tools/bench_luta.py: --cmd "linha" (mais um comando no inicio, o sys-botbase so atende um cliente) e --entrar: o save
+  "Cidade de Olimpia" (4o da lista) comeca numa caverna, NAO na luta (nao e bug de carregamento: mesmo save e mesmos
+  WADs); a entrada sai da caverna (esquerda e depois frente ate uma cena curta), pula duas vezes planando e espera a
+  cena do tita; a luta comeca na praca.
+- Achado 1 (bug, corrigido): 91 de 403 programas com laco de luz nunca tinham o VS rapido do plano A ("modulo do VS
+  rapido nao esta no SD"). O registro da verificacao (luzes_verificadas.bin) era gravado na verificacao, antes de o
+  VS rapido compilar (a compilacao espera a fila do UAM vazia): uma sessao que fechava antes deixava o registro sem o
+  modulo, para sempre. Agora o registro vai para o SD so depois de o VS rapido compilar; e um registro sem modulo faz
+  o programa ser verificado de novo (gera e salva o VS). Na luta do Helios: 312 -> 411 programas com o VS rapido,
+  0 falhas. Custo por mil vertices nos programas que ganharam: 47,3 -> 38,6 us (medido draw a draw).
+- Achado 2: no quadro normal o laco de luz quase nao pesa. A/B na luta (bench_luta.py 180 --ab): luzrapida 1 x 0 =
+  28,22 x 27,80 fps; eqlights 0 x 1 (lacos zerados, iluminacao errada, so medida) = 27,19 x 27,61 fps. Os 16-17 ms
+  de 12-01 eram do quadro capturado, em que cada draw espera o anterior.
+- Achado 3: a luta esta presa na CPU da thread de renderizacao, nao na GPU. Nos trechos pesados: submit 28-34 ms por
+  quadro + 4-8 ms esperando o jogo, present ~1,3 ms, espera pela cerca da GPU 0 ms; a GPU "ocupada" 35-38 ms so
+  acompanha os envios parciais. Os draws na CPU: vertices ~7 ms (BindVertexInputs ~4), texturas ~6 (BindTextures ~4),
+  programa ~6 (ProgramSpec ~3,7), buffers ~5 (BindStageBuffers ~3,6, RefreshFlatBuf ~3,2), chamada ~1,7, estado ~1,5,
+  alvos ~1; ~1.700-2.400 draws por quadro. O perfil (serializado) mostra para quando a GPU virar o limite: laco de
+  luz ~55%, pre-passada (programa 13) ~10%, DOF (programa 50, PS de 226 registradores) 3,3 ms num draw so.
+- Builds: A313 d67cdf25 (gpuperfil), A313b 6d0e5c28 (oclusao ligada, desconto do carimbo), A313c 12e06dc1 (VS
+  rapidos), A313d ad3cda3d (quadro do perfil inteiro), instalada.
