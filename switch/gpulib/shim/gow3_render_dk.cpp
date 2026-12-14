@@ -7551,6 +7551,131 @@ void FaultForensics() {
 
 extern int g_recoveries;
 
+/* A317 (issue #2: the Skorpius fight on two Switch Lites stopped at "ERRO NA GPU (fila em erro)" with nothing more said;
+ * the release build has no dk_debug): a trail of the GPU's progress. The CPU keeps what each draw, dispatch and present
+ * blit was by serial; every 4th draw, each dispatch and each blit report their serial into g_trail_mem once the GPU is
+ * done with the work before them (dkCmdBufReportValue: a pipelined report, 7 command words, no wait; on every draw it
+ * cost ~0.5 ms a frame of the GPU thread in the Helios fight, the words go to uncached command memory). When the
+ * queue fails, the items after the last one reported were on the GPU: the culprit is among the first of them.
+ * sdmc:/switch/gow3/dk_no_trilha or live_cmd "trilha 0" turn it off. */
+struct TrailItem {
+    uint32_t serial, frame, number; /* number: the program's */
+    char kind;                      /* 'd' draw, 'c' dispatch, 'p' present blit */
+    uint64_t vs, ps;
+};
+constexpr uint32_t TrailItems = 8192; /* two frames of draws and more */
+TrailItem g_trail[TrailItems];
+uint32_t g_trail_serial = 0;
+DkMemBlock g_trail_mem = nullptr;
+DkGpuAddr g_trail_gpu = 0;
+bool g_trail_on = true;
+std::atomic<int> g_fault_inject{0}; /* live_cmd "gpufalha 1": a GPU page fault after the next draw (tests this report) */
+
+void TrailMark(char kind, uint32_t number, uint64_t vs, uint64_t ps) {
+    if (!g_trail_on || !g_trail_gpu) return;
+    const uint32_t n = ++g_trail_serial;
+    g_trail[n & (TrailItems - 1)] = {n, uint32_t(g_frame), number, kind, vs, ps};
+    if (kind != 'd' || !(n & 3)) dkCmdBufReportValue(g_cmd, n, g_trail_gpu);
+    if (g_fault_inject.load(std::memory_order_relaxed) && kind == 'd') {
+        g_fault_inject.store(0);
+        /* GPU address 0x1000 is never mapped */
+        Log("[deko3d] gpufalha: copia do endereco de GPU 0x1000 (sem mapeamento) depois do item #" + std::to_string(n) + " (programa " +
+            std::to_string(number) + ")");
+        dkCmdBufCopyBuffer(g_cmd, 0x1000, g_trail_gpu + 256, 256);
+    }
+}
+
+std::string TrailDescribe(uint32_t n) {
+    const TrailItem& t = g_trail[n & (TrailItems - 1)];
+    char b[160];
+    if (!n || t.serial != n) {
+        std::snprintf(b, sizeof(b), "#%u (fora da trilha)", n);
+    } else if (t.kind == 'p') {
+        std::snprintf(b, sizeof(b), "#%u frame %u: blit de apresentacao", n, t.frame);
+    } else {
+        std::snprintf(b, sizeof(b), "#%u frame %u: %s do programa %u (%s 0x%llx PS 0x%llx)", n, t.frame, t.kind == 'c' ? "dispatch" : "draw",
+                      t.number, t.kind == 'c' ? "CS" : "VS", (unsigned long long)t.vs, (unsigned long long)t.ps);
+    }
+    return b;
+}
+
+void LogTrail() {
+    if (!g_trail_mem || !g_trail_serial) return;
+    const uint32_t done = *static_cast<const volatile uint32_t*>(dkMemBlockGetCpuAddr(g_trail_mem)), last = g_trail_serial;
+    Log("[deko3d] trilha da GPU: terminado ate " + (done ? TrailDescribe(done) : std::string("nenhum item")) + "; " +
+        std::to_string(last - done) + " gravados depois (ate o #" + std::to_string(last) + ")");
+    for (uint32_t n = done + 1; n <= last && n <= done + 12; n++) Log("[deko3d] trilha: em andamento " + TrailDescribe(n));
+    /* the programs further on (the GPU may run many draws at once) */
+    std::map<uint32_t, uint32_t> further;
+    for (uint32_t n = done + 13; n <= last && n <= done + 128; n++) {
+        const TrailItem& t = g_trail[n & (TrailItems - 1)];
+        if (t.serial == n && t.kind != 'p') further[t.number]++;
+    }
+    if (!further.empty()) {
+        std::string list;
+        for (const auto& [number, count] : further) list += " " + std::to_string(number) + "x" + std::to_string(count);
+        Log("[deko3d] trilha: programas dos 116 itens seguintes:" + list);
+    }
+}
+
+/* What the channel's error was (A317). deko3d's Queue (libdeko3d's Queue::checkError) has its state at +0x10 (2: error)
+ * and its NvGpuChannel at +0x18; the release library reads the error there and keeps only "in error". The error info
+ * decoded as deko3d's debug library prints it. */
+void LogChannelError() {
+    uint8_t* q = reinterpret_cast<uint8_t*>(g_queue);
+    uint32_t state = 0;
+    std::memcpy(&state, q + 0x10, 4);
+    if (state != 2) {
+        Log("[deko3d] erro do canal: estado da fila " + std::to_string(state) + " em vez de 2 (outra versao do deko3d?); sem detalhes");
+        return;
+    }
+    uint32_t info32 = 0, e[32] = {};
+    uint16_t info16 = 0, status = 0;
+    const int got = gow3_sys_gpu_channel_error(q + 0x18, &info32, &info16, &status, e);
+    const char* kind = info32 == 8    ? "tempo esgotado (FIFO)"
+                       : info32 == 13 ? "notificacao do GR"
+                       : info32 == 24 ? "tempo esgotado num semaforo do GR"
+                       : info32 == 25 ? "notificacao ilegal do GR"
+                       : info32 == 31 ? "falha de pagina (MMU)"
+                       : info32 == 32 ? "erro do PBDMA (lista de comandos)"
+                       : info32 == 43 ? "canal reiniciado"
+                       : info32 == 80 ? "CRC do pushbuffer"
+                                      : "?";
+    char b[320];
+    if (got & 1) {
+        std::snprintf(b, sizeof(b), "[deko3d] erro do canal: notificacao info32 %u (%s), info16 0x%x, status 0x%x", info32, kind, info16, status);
+    } else {
+        std::snprintf(b, sizeof(b), "[deko3d] erro do canal: notificacao nao lida");
+    }
+    Log(b);
+    if (!(got & 2)) {
+        Log("[deko3d] erro do canal: informacao do erro nao lida");
+        return;
+    }
+    switch (e[0]) {
+    case 0: std::snprintf(b, sizeof(b), "[deko3d] erro do canal: sem informacao"); break;
+    case 1:
+        g_fault_address = uint64_t(e[2]) << 32 | e[3];
+        std::snprintf(b, sizeof(b), "[deko3d] erro do canal: falha de pagina da GPU (info 0x%08x) no endereco 0x%llx, %s", e[1],
+                      (unsigned long long)g_fault_address, e[4] == 2 ? "escrita" : "leitura");
+        break;
+    case 2:
+        std::snprintf(b, sizeof(b), "[deko3d] erro do canal: erro de metodo (irq 0x%08x) [%04x:%03x] = 0x%08x; outros 0x%08x 0x%04x", e[1], e[5],
+                      (e[2] >> 2) & 0x3fff, e[4], e[3], e[2] >> 16);
+        break;
+    case 3: std::snprintf(b, sizeof(b), "[deko3d] erro do canal: lista de comandos recusada pela GPU"); break;
+    case 4: std::snprintf(b, sizeof(b), "[deko3d] erro do canal: tempo esgotado (a GPU nao terminou)"); break;
+    default: std::snprintf(b, sizeof(b), "[deko3d] erro do canal: tipo %u", e[0]); break;
+    }
+    std::string words;
+    for (int i = 0; i < 8; i++) {
+        char w[12];
+        std::snprintf(w, sizeof(w), " %08x", e[i]);
+        words += w;
+    }
+    Log(b + std::string("; palavras:") + words);
+}
+
 /* Whether the GPU channel failed; logged once with what was submitted last */
 bool QueueFailed(const char* where) {
     if (g_dead) return true;
@@ -7559,7 +7684,11 @@ bool QueueFailed(const char* where) {
     char msg[160];
     std::snprintf(msg, sizeof(msg), "[deko3d] ERRO NA GPU (fila em erro) %s, frame %llu; nada mais e enviado. Ultimo draw: ", where,
                   (unsigned long long)g_frame);
-    Log(msg + (g_last_draw.empty() ? std::string("(ative dk_debug para saber)") : g_last_draw));
+    Log(msg + (!g_last_draw.empty()                ? g_last_draw
+               : g_trail_on && g_trail_gpu ? std::string("(veja a trilha da GPU)")
+                                           : std::string("(ative dk_debug para saber)")));
+    LogChannelError();
+    LogTrail();
     if (g_dk_debug && g_recoveries < 2) FaultForensics(); /* reads ~170 MB of uncached memory */
     return true;
 }
@@ -8330,6 +8459,7 @@ void Dispatch(const Regs& regs) {
         MarkPass(0xc000000000000000ull | p->number, name);
     }
     dkCmdBufDispatchCompute(g_cmd, cs.dim_x, cs.dim_y, cs.dim_z);
+    TrailMark('c', p->number, regs.cs_program.Address<uint64_t>(), 0);
     if (g_stamp_mem && g_render_pass_key) MarkPass(g_render_pass_key, "");
     /* the draws after it sample what it wrote */
     dkCmdBufBarrier(g_cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
@@ -9031,6 +9161,7 @@ extern "C" void gow3_dk_draw(const uint32_t* raw, const Gow3Draw* d) {
         g_occl_open = false;
         if (occl_kind == 2) gow3dk_set_render_enable(g_cmd, 0, Gow3RenderAlways), g_occl_conditioned++;
     }
+    TrailMark('d', p->number, uint64_t(regs.vs_program.address) << 8, uint64_t(regs.ps_program.address) << 8);
     /* gpuperfil's frames go whole at the present: a partial kick lets the GPU run dry until the next one, and that
      * wait fell in some draw's time */
     if (g_flush_draws > 0 && !g_perfil_slot[g_slot] && ++g_draws_since_flush >= g_flush_draws) KickPartial();
@@ -9698,6 +9829,8 @@ extern "C" void gow3_dk_set_vcache(const char* what, int value) {
         gow3_sys_thread_set_priority(g_compile_thread, value);
         gow3_sys_thread_set_priority(g_translate_thread, value);
     }
+    else if (!std::strcmp(what, "trilha")) g_trail_on = value != 0;
+    else if (!std::strcmp(what, "gpufalha")) g_fault_inject.store(value);
     else if (!std::strcmp(what, "tdensemax")) g_dense_max = uint64_t(value < 8 ? 8 : value > 8192 ? 8192 : value);
     else if (!std::strcmp(what, "tdense")) DenseCheckFrames = uint64_t(value < 8 ? 8 : value > 4096 ? 4096 : value);
     else if (!std::strcmp(what, "tstable")) g_tex_stable_max = value < 1 ? 1 : value > 64 ? 64 : uint32_t(value);
@@ -10141,6 +10274,7 @@ extern "C" int gow3_dk_present(uint64_t address, uint32_t width, uint32_t height
         }
     }
     g_frame_draws = 0;
+    TrailMark('p', 0, 0, 0);
     if (g_dk_debug) Checkpoint("blit de apresentacao do frame " + std::to_string(g_frame) + (found ? "" : " (limpeza)"), nullptr);
     if (!g_dump_frames.empty() && g_stamp_mem) MarkPass(0xb000000000000002ull, "copias da captura");
     if (!g_dump_frames.empty()) RecordTargetDumps();
@@ -10473,6 +10607,9 @@ extern "C" int gow3_dk_init(int window_width, int window_height) {
         Log("[deko3d] dk_no_flush: comandos so vao para a GPU no present");
     }
 
+    if (FlagFile("dk_no_trilha")) g_trail_on = false;
+    g_trail_mem = MakeBlock(4096, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached);
+    g_trail_gpu = g_trail_mem ? dkMemBlockGetGpuAddr(g_trail_mem) : 0;
     for (FrameSlot& s : g_slots) {
         s.cmd_mem = MakeBlock(CmdSlotSize, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
         if (!g_stamp_mem) g_stamp_mem = MakeBlock(2 * StampSlotBytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached);

@@ -22,6 +22,9 @@ void gow3_sys_thread_join(void* thread);
 void gow3_sys_dcache_flush(void* address, size_t size);
 void gow3_sys_sleep_ms(int ms);
 void gow3_sys_sleep_us(int us);
+/* A317: the GPU channel's error (deko3d keeps only "in error"): notification info32/info16/status and the error
+ * info's 32 words; bit 1 of the result: notification read, bit 2: error info read */
+int gow3_sys_gpu_channel_error(void* channel, uint32_t* info32, uint16_t* info16, uint16_t* status, uint32_t error[32]);
 
 #ifdef __cplusplus
 }

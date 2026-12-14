@@ -5306,3 +5306,45 @@ sessao compara.
     Na sessao, as 18 deteccoes da densa com periodo maior que 4 foram todas planos de video com periodo 64; nenhuma
     textura com periodo relaxado (128/256) foi pega mudando.
 - Builds: A316 e8ef84ca (tdense), A316b 88d6ba42 (so estaveis), A316c 0313b6ed (a do commit, instalada).
+
+## 2026-12-14 (continuacao) — A317: o erro da GPU na luta do Skorpius (issue #2) e a trilha da GPU
+
+- Issue #2: dois Switch Lite param na luta do Skorpius com "ERRO NA GPU (fila em erro)"; a imagem congela, a musica e o
+  log seguem. Logs de v0.1.0 (build de 12/12) e v0.1.1 (13/12), entao nada do A314-A316.
+- O que os dois logs tem em comum:
+  - o mesmo ponto da luta: camera em (-149, -29, -318) e (-147, -31, -316), depois do CAV300-TOOTHPULLSUCCESS;
+  - a mesma sequencia de programas antes do erro: variantes "para outros descritores" dos programas de orb ca81058d e
+    6d8c3d18, depois uma variante do orb 47c69dd0 (PS 47c69dd0da214724), e o erro ~150 frames depois;
+  - nenhum aviso antes (anel de upload no maximo 12,7 de 40 MB, comandos 2,5 MB, texturas no orcamento de 384 MB sem
+    recusa, heap com 340-600 MB livres);
+  - os dois logs terminam ~9-10 s depois do erro, sem mensagem de saida.
+- O log de release nao dizia mais nada: o deko3d de release le o erro do canal (Queue::checkError) e guarda so "em
+  erro"; o "Ultimo draw" so existe com dk_debug. Uma falha de pagina da GPU costuma fechar o processo (relatorio
+  2520-0000, logs 89-90); aqui ele seguiu vivo, o que aponta mais para lista de comandos recusada, erro de metodo ou
+  tempo esgotado, mas sem o tipo nao da para separar.
+- A317 (diagnostico, sem mudar o que e desenhado):
+  - erro do canal: QueueFailed le a notificacao (info32: 8 tempo esgotado, 31 falha de pagina, 32 PBDMA...) e a
+    informacao do erro do NvGpuChannel que fica dentro da DkQueue (+0x18; estado em +0x10, conferido = 2), pela ponte
+    gow3_sys_gpu_channel_error (gow3_dk_sys.cpp), e decodifica como o deko3d de depuracao: falha de pagina com
+    endereco e leitura/escrita, erro de metodo, lista recusada, tempo esgotado;
+  - trilha da GPU: a CPU guarda num anel de 8192 o que foi cada draw, dispatch e blit de apresentacao (programa, VS,
+    PS, frame) por numero de serie; a cada 4 draws, e em todo dispatch e blit, o numero vai para um bloco de 4 KB
+    quando a GPU termina o que veio antes (dkCmdBufReportValue, relatorio em pipeline, sem espera). No erro, o log
+    mostra ate onde a GPU terminou, os 12 itens seguintes um a um e os programas dos 116 depois: o culpado esta entre
+    os primeiros em andamento. live_cmd "trilha 0|1"; dk_no_trilha desliga;
+  - live_cmd "gpufalha 1": uma copia do endereco de GPU 0x1000 (sem mapeamento) depois do proximo draw, para testar o
+    relatorio.
+- Teste no console (luta de Helios, "gpufalha 1"): "erro do canal: falha de pagina da GPU (info 0x00001840) no
+  endereco 0x1000, leitura" e "trilha da GPU: terminado ate #8825928 ... draw do programa 13", com a copia ruim gravada
+  depois do #8825931 (o 3o da lista "em andamento"). A notificacao nao vem (a chamada da libnx falha); a informacao do
+  erro basta. Na primeira versao (marcador em todo draw) o ultimo terminado era exatamente o draw da injecao.
+- O sistema fecha o jogo ~7 s depois da falha de pagina injetada ("O software foi fechado porque ocorreu um erro"),
+  com o log e a musica seguindo ate la: 213-215 frames depois do erro. Os logs da issue seguem 271-282 frames (a 60
+  fps no ini) e acabam sem mensagem de saida: o mesmo quadro. O erro do Skorpius deve ser uma falha de pagina da GPU.
+  Candidato conhecido: leituras de storage buffer fora do limite (o UAM tira a verificacao de limite; no PS4 a leitura
+  fora devolve 0; aqui ela passa do fim da faixa e, alem da folga de 16 MB, cai fora do mapeamento). A trilha vai dizer
+  o programa no proximo log.
+- Custo (A/B na mesma luta, bench_luta.py 180): marcador em todo draw, trilha 1 x 0 = 24,95 x 25,16 fps, draws 32,7 x
+  32,2 ms (~0,5 ms); a cada 4 draws (A317b, a do commit) 25,35 x 24,81 fps, draws 32,5 x 32,6 ms: nada mensuravel.
+- Sem save perto do Skorpius aqui (o mais adiantado, "Camara da Chama", esta em Oly100; a luta e em Cav300).
+- Builds: A317 61336295 (marcador em todo draw), A317b 5ed904c8 (a do commit, instalada).

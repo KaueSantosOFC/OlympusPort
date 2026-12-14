@@ -82,3 +82,24 @@ extern "C" void* gow3_sys_thread_self(void) { return threadGetSelf(); }
 extern "C" void gow3_sys_pin_current_thread(int core) {
     svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
 }
+
+/* A317 (issue #2): the GPU channel's error. deko3d's release library reads it in Queue::checkError and keeps only "in
+ * error" (the debug one prints it); `channel` is the NvGpuChannel inside the DkQueue. The notification's info32, info16
+ * and status, and the error info's 32 words (type, then info[31]); bit 1 of the result: the notification was read, bit
+ * 2: the error info was */
+extern "C" int gow3_sys_gpu_channel_error(void* channel, uint32_t* info32, uint16_t* info16, uint16_t* status, uint32_t error[32]) {
+    static_assert(sizeof(NvError) == 32 * sizeof(uint32_t), "NvError");
+    NvGpuChannel* c = static_cast<NvGpuChannel*>(channel);
+    int got = 0;
+    NvNotification n = {};
+    if (R_SUCCEEDED(nvGpuChannelGetErrorNotification(c, &n))) {
+        *info32 = n.info32, *info16 = n.info16, *status = n.status;
+        got |= 1;
+    }
+    NvError e = {};
+    if (R_SUCCEEDED(nvGpuChannelGetErrorInfo(c, &e))) {
+        __builtin_memcpy(error, &e, sizeof(e));
+        got |= 2;
+    }
+    return got;
+}
