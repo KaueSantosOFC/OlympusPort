@@ -135,6 +135,9 @@ struct Info : InfoPersistent {
     u32 uses_patches{};
 
     VAddr pgm_base;
+/* GOW3_HASH_IGNORE_BEGIN */
+    u64 gow3_code_hash{}; // gow3: the renderer's code hash of the program (gow3_fx_patches.h), from TranslateProgram
+/* GOW3_HASH_IGNORE_END */
     bool has_storage_images{};
     bool has_discard{};
     bool has_image_gather{};

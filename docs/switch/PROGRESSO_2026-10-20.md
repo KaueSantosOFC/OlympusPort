@@ -5179,3 +5179,28 @@ sessao compara.
 - Console (sys-clk 2.0.1 instalado): Manual -> 1020/307/1331 (os do sistema) na tela inicial e no jogo, log "modo
   manual"; de volta ao padrao, 1785/768/1600. PT/EN/ES na tela inicial e no menu sem estouro de linha. A contagem ate
   0 abre o jogo. A309d (ca04ad24) instalada; o gow3_nx.ini do usuario ficou igual + clock_mode=0 e language=0.
+
+## 2026-12-14 — sombra de contato, medida das particulas e touchpad no [-] (A311)
+
+- Menu de pausa do jogo (Continuar, Opcoes, Modo Foto, Reiniciar do ultimo checkpoint, Sair): no PS4 abre com o
+  clique na METADE DIREITA do touchpad (a esquerda e o modo foto). O jogo le a posicao do toque (f_0x20c350 copia os
+  botoes e os dois toques do ScePadData); o [-] ja mandava o bit 0x100000 (o log mostrava "botoes 0x00100000"), sem
+  dedo nenhum, e nada abria. hle_pad.c fill(): com o bit, um toque em x 1440/1920, y 471/943 (id novo a cada
+  clique), que fica 50 ms depois de soltar (o jogo age na soltura com o dedo ainda no touchpad; GOW3rehooked
+  controller.h m_touch_linger, o Back deles e o mesmo toque a direita). Console: [-] abre a Pausa; [+] continua o
+  menu Fortalecer; [+] e [-] juntos continuam abrindo o nosso menu, sem a pausa por tras.
+- Sombra de contato (WBCascade.fx DropShadow, PS 0af8e41d308ba65e, GOW3rehooked a44bf95): atras do objeto a
+  profundidade do projetor fica negativa e o passe escurecia ate a borda do quad (blocos de sombra nas lutas de
+  Helios e do ciclope). Depois do v_mad_f32 v1 do pc 53, v1 = mix(1, v1, smoothstep(0, 0.005, v3)).
+  Mecanismo novo: switch/gpulib/shim/gow3_fx_patches.h (tabela por hash do codigo, o mesmo FNV do ShaderCode) +
+  Translator::Gow3FxAfter(pc em dwords) chamado depois de cada instrucao; Info::gow3_code_hash vem de TranslateProgram.
+  Tudo dentro de GOW3_HASH_IGNORE: o hash do tradutor continua 0xa0dd0c9fb73dd4c5 e os caches valem. O programa
+  corrigido usa uma chave salgada (Gow3Fx::CacheCode no TKey e no indice do AOT): a traducao antiga nao e achada e ele
+  e traduzido de novo uma vez (log: "programa 15 ... (sombra de contato, corrigida)", 1 traduzido, o resto do cache).
+  Mudar uma correcao = mudar o sal dela.
+- Particulas (GOW3rehooked 5fd0e9e: distortion/soft/diffuse com descarte cedo, LOD 0, sem a recodificacao sRGB):
+  antes de portar, medida. live_cmd "skipfx N" deixa de fora os draws (bit 0 distortion, 1 soft, 2 diffuse, 3 a
+  sombra); o log nomeia esses programas. Camara da Chama, A/B "skipfx 0 | skipfx 7" 60 s: 34,82 x 34,89 fps (~1900
+  draws de particula por 6 s): nada ali. Falta medir numa luta (bench_luta.py --ab "skipfx 0 | skipfx 7"); so vale
+  portar se o teto que o skipfx mostra for grande.
+- A311 (acdff3a5, instalada, out/builds/A311_sombra_touchpad_acdff3a5).

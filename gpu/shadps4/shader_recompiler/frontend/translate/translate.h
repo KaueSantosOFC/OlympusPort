@@ -68,6 +68,9 @@ public:
     void Translate(IR::Block* block, u32 pc, IR::Condition cond,
                    std::span<const GcnInst> inst_list);
     void TranslateInstruction(const GcnInst& inst);
+/* GOW3_HASH_IGNORE_BEGIN */
+    void Gow3FxAfter(u32 at); // gow3: gow3_fx_patches.h
+/* GOW3_HASH_IGNORE_END */
 
     // Instruction categories
     void EmitPrologue(IR::Block* first_block);

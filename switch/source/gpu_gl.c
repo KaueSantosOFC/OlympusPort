@@ -542,7 +542,8 @@ void gpu_remote_command(const char *line) {
                sscanf(line, "occlwait %d", &v) == 1 || sscanf(line, "earlystencil %d", &v) == 1 || sscanf(line, "eqlights %d", &v) == 1 || sscanf(line, "eqbias %d", &v) == 1 || sscanf(line, "eqslope %d", &v) == 1 ||sscanf(line, "occldump %d", &v) == 1 || sscanf(line, "occlcheck %d", &v) == 1 || sscanf(line, "occllearn %d", &v) == 1 || sscanf(line, "lightcull %d", &v) == 1 || sscanf(line, "luzrapida %d", &v) == 1 ||
                sscanf(line, "fpscap %d", &v) == 1 || sscanf(line, "dinamica %d", &v) == 1 || sscanf(line, "sumpf %d", &v) == 1 ||
                sscanf(line, "burst %d", &v) == 1 || sscanf(line, "burstmin %d", &v) == 1 ||
-               sscanf(line, "vgarlic %d", &v) == 1 || sscanf(line, "ubodedup %d", &v) == 1 || sscanf(line, "specmask %d", &v) == 1) {
+               sscanf(line, "vgarlic %d", &v) == 1 || sscanf(line, "ubodedup %d", &v) == 1 || sscanf(line, "specmask %d", &v) == 1 ||
+               sscanf(line, "skipfx %d", &v) == 1) {
         char what[16] = {0};
         sscanf(line, "%15s", what);
         if (s_dk) gow3_dk_set_vcache(what, v);

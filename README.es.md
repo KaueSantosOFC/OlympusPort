@@ -125,6 +125,8 @@ directamente en `out/jogo_sd`.
 
 En el juego, **+** y **−** juntos abren el menú de opciones (resolución, FPS, relojes, overlay, cinemáticas,
 diagnóstico).
+Solos, **+** es el botón Options del mando (el menú de mejoras) y **−** el clic del panel táctil (el menú de pausa:
+opciones del juego, modo foto, reiniciar desde el checkpoint, salir).
 
 ### Pantalla inicial, relojes e idioma
 

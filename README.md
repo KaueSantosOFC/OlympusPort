@@ -121,6 +121,8 @@ straight to `out/jogo_sd`.
    **4 CPU cores**, and always start the game from it.
 
 In game, **+** and **−** together open the options menu (resolution, FPS, clocks, overlay, cutscenes, diagnostics).
+Alone, **+** is the controller's Options button (the upgrade menu) and **−** the touchpad click (the pause menu:
+the game's options, photo mode, restart from the checkpoint, quit).
 
 ### Start screen, clocks and language
 

@@ -2,7 +2,7 @@
  *
  * One pad for user 1. Buttons are mapped by position: the bottom face button is Cross, the
  * right one Circle, left Square, top Triangle; ZL/ZR are L2/R2, Plus is Options and Minus is the
- * touchpad click.
+ * touchpad click on the pad's right half (the game's pause menu).
  */
 #include <string.h>
 #include "four_core.h"
@@ -209,6 +209,30 @@ static void fill(PadData *d, const Snap *snap, uint64_t extra) {
     const uint64_t held = s_ui_focus ? 0 : (snap->held | extra) & ~s_pm_held_back;
     for (size_t i = 0; i < sizeof(s_map) / sizeof(s_map[0]); i++)
         if (held & s_map[i].nx) d->buttons |= s_map[i].ps;
+    /* The touchpad click comes with a finger on the pad's right half (2026-12-14): the game opens its pause menu
+     * (options, load, quit) on a click there and its photo mode on the left half, by the touch's position, so the bit
+     * alone (no finger) opened nothing. It acts on the release with the finger still on the pad: the touch lifts 50 ms
+     * after the button, as a finger does (GOW3rehooked's controller.h m_touch_linger; its Back key is the same right
+     * half touch, x 0.75, y 0.5). */
+    {
+        static uint8_t touch_id;
+        static int touching;
+        static uint64_t touch_until_ns;
+        const uint64_t t_ns = armTicksToNs(armGetSystemTick());
+        if (d->buttons & BTN_TOUCHPAD) {
+            if (!touching) touch_id = (uint8_t)((touch_id + 1) & 0x7f); /* a new finger */
+            touching = 1;
+            touch_until_ns = t_ns + 50000000ull;
+        } else if (touching && t_ns >= touch_until_ns) {
+            touching = 0;
+        }
+        if (touching) {
+            d->touch_count = 1;
+            d->touches[0].x = 1440; /* of 1920 (pad_info) */
+            d->touches[0].y = 471;  /* of 943 */
+            d->touches[0].id = touch_id;
+        }
+    }
     const HidAnalogStickState none = {0, 0};
     const HidAnalogStickState l = s_ui_focus ? none : snap->l, r = s_ui_focus ? none : snap->r;
     d->left_x = axis_x(l.x); d->left_y = axis_y(l.y);

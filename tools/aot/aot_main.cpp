@@ -47,6 +47,7 @@ extern "C" void gow3_rp_thread_done(void);          /* switch/source/precomp/all
 #include <malloc.h>
 #endif
 #include "gow3_aot.h"
+#include "gow3_fx_patches.h" /* 2026-12-14: the fixed programs' salted cache key */
 #include "contrato.h" /* A274: the configurations of the game's own data */
 #include "../../switch/include/wadz.h" /* A306: compressed WADs on the SD card */
 #ifdef __linux__
@@ -760,7 +761,8 @@ struct Generated {
         std::fwrite(&size, 4, 1, tcache);
         std::fwrite(r.record.data(), 1, r.record.size(), tcache);
         IndexEntry e{};
-        e.vs = key.vs, e.ps = key.ps, e.targets = key.targets, e.rect = key.rect, e.offset = tcache_bytes + 4, e.size = size;
+        /* the fixed programs (gow3_fx_patches.h) under their salted key, as CachedProgramRecord writes it */
+        e.vs = key.vs, e.ps = Gow3Fx::CacheCode(key.ps), e.targets = key.targets, e.rect = key.rect, e.offset = tcache_bytes + 4, e.size = size;
         index.push_back(e);
         tcache_bytes += 4 + size;
         records++;

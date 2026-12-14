@@ -52,6 +52,7 @@ extern "C" volatile uint64_t g_gow3_video_pictures; /* hle_thread.c: video decod
 #include "gow3_render_common.h"
 #include "gow3_render_dk.h"
 #include "gow3_dk_sys.h"
+#include "gow3_fx_patches.h"
 #include "gow3_shader_internal.h"
 #include "gow3_texture_decode.h"
 #include "gow3_lightcull.h"
@@ -200,8 +201,14 @@ bool g_htile_first = true;       /* A252: a HTILE whose memory says "cleared" at
  * the same at 240x135 (0.84 ms) and the composite (1.9 ms). Off: the two blurs are skipped and the composite's CB0 (80
  * bytes) gets words 0, 1, 4-7 zeroed when they hold the focus setup (f[4..6] < 0, f[7] > 0, f[8] ~ 1), GOW3rehooked's
  * "Depth of Field" toggle (SpartanPort's research): the composite then shows the sharp scene */
-enum : uint8_t { EffectNone = 0, EffectDofBlur = 1, EffectDofComposite = 2 };
+enum : uint8_t { EffectNone = 0, EffectDofBlur = 1, EffectDofComposite = 2,
+                 /* 2026-12-14: the shaders gow3_fx_patches.h fixes, by their code hash (live_cmd "skipfx" leaves them out) */
+                 EffectParticleDistortion = 3, EffectParticleSoft = 4, EffectParticleDiffuse = 5, EffectDropShadow = 6 };
 bool g_dof_on = true;
+/* live_cmd "skipfx N" (2026-12-14, a measurement): the draws of these programs left out, bit 0 the particles'
+ * distortion, 1 the soft particles, 2 the diffuse ones, 3 the drop shadow (what they cost the GPU, in an A/B) */
+int g_skip_fx = 0;
+uint64_t g_fx_skipped = 0;
 bool g_bind_dof = false; /* the draw being recorded is the depth of field's composite */
 bool g_dof_neutral = false; /* ... and its focus words were zeroed (BindStageBuffers, before its textures are bound) */
 uint64_t g_dof_skipped = 0, g_dof_zeroed = 0, g_dof_kept = 0;
@@ -3472,7 +3479,7 @@ bool StageWalkerMissing(const Gow3::TranslatedStage& st) {
  * also the pre-loading tool's (tools/aot, Gow3AotTranslate) */
 std::string CachedProgramRecord(const DkProgram& p, const uint64_t module_hash[StageCount], const bool* has = nullptr) {
     std::string b;
-    PutV(b, TKey{p.vs_code, p.ps_code, p.ps_targets, p.rect});
+    PutV(b, TKey{p.vs_code, Gow3Fx::CacheCode(p.ps_code), p.ps_targets, p.rect});
     PutV(b, p.spec);
     PutStage(b, p.vs);
     PutStage(b, p.ps);
@@ -3643,8 +3650,8 @@ struct MissSnapshot {
 bool g_miss_snapshot = true;
 uint64_t g_miss_snaps = 0, g_miss_snap_ok = 0, g_miss_snap_stale = 0;
 bool TryCachedProgram(DkProgram& p, const Regs& regs, MissSnapshot* snap) {
-    PullAotRecords(TKey{p.vs_code, p.ps_code, p.ps_targets, p.rect});
-    auto found = g_tcache.find(TKey{p.vs_code, p.ps_code, p.ps_targets, p.rect});
+    PullAotRecords(TKey{p.vs_code, Gow3Fx::CacheCode(p.ps_code), p.ps_targets, p.rect});
+    auto found = g_tcache.find(TKey{p.vs_code, Gow3Fx::CacheCode(p.ps_code), p.ps_targets, p.rect});
     if (found == g_tcache.end()) return false;
     Gow3::TranslatedStage now_vs, now_ps; /* only their runtime info, from this draw */
     Gow3::RuntimeInfoFor(now_vs.runtime, regs, HwStage::Vertex);
@@ -4069,6 +4076,11 @@ DkProgram* GetProgram(const Regs& regs, uint64_t vs_addr, uint64_t ps_addr, bool
     p.created = std::chrono::steady_clock::now();
     p.vs_code = ShaderCode(vs_addr);
     p.ps_code = ShaderCode(ps_addr);
+    p.effect = p.ps_code == Gow3Fx::kParticleDistortion ? EffectParticleDistortion
+             : p.ps_code == Gow3Fx::kParticleSoft1      ? EffectParticleSoft
+             : p.ps_code == Gow3Fx::kParticleDiffuse1   ? EffectParticleDiffuse
+             : p.ps_code == Gow3Fx::kDropShadow         ? EffectDropShadow
+                                                        : EffectNone;
     p.ps_targets = ps_targets;
     p.rect = rect;
     p.video = IsVideoPixelShader(ps_addr);
@@ -4078,7 +4090,9 @@ DkProgram* GetProgram(const Regs& regs, uint64_t vs_addr, uint64_t ps_addr, bool
         if (orb == 0x2bc9925fbe43d0aaull || orb == 0x77d0d9c9be43d0aaull) p.effect = EffectDofBlur; /* 480x270, 240x135 (A255) */
         if (orb == 0x1b4f84d1cc5f5f9eull) p.effect = EffectDofComposite;
         const char* name = orb == 0x107d87f9d56574cfull ? " (motion blur)" : orb == 0xabd418f2b4587d5dull ? " (motion blur, composicao)"
-                         : p.effect == EffectDofComposite ? " (depth of field, composicao)" : p.effect == EffectDofBlur ? " (depth of field, desfoque)" : "";
+                         : p.effect == EffectDofComposite ? " (depth of field, composicao)" : p.effect == EffectDofBlur ? " (depth of field, desfoque)"
+                         : p.effect == EffectParticleDistortion ? " (particulas, distorcao)" : p.effect == EffectParticleSoft ? " (particulas, soft)"
+                         : p.effect == EffectParticleDiffuse ? " (particulas, diffuse)" : p.effect == EffectDropShadow ? " (sombra de contato, corrigida)" : "";
         char b[128];
         std::snprintf(b, sizeof(b), "[deko3d] programa %u: PS orb %016llx VS orb %016llx%s", p.number, (unsigned long long)orb,
                       (unsigned long long)OrbHash(vs_addr), name);
@@ -8426,6 +8440,10 @@ extern "C" void gow3_dk_draw(const uint32_t* raw, const Gow3Draw* d) {
         g_rep_both += same[0] && same[1];
     }
     clock.Mark(PhaseProgram);
+    if (g_skip_fx && p->effect >= EffectParticleDistortion && (g_skip_fx >> (p->effect - EffectParticleDistortion) & 1)) {
+        g_fx_skipped++;
+        return;
+    }
     if (!g_dof_on && p->effect == EffectDofBlur) { /* A255: the depth of field off, its blurs not drawn when only it reads them */
         const auto it = g_readers_last.find(regs.color_buffers[0].Address());
         if (it != g_readers_last.end() && it->second == 1) {
@@ -9446,6 +9464,13 @@ extern "C" void gow3_dk_set_vcache(const char* what, int value) {
     if (!std::strcmp(what, "burst")) {
         g_burst_helpers = std::max(0, std::min(2, value));
         Log("[deko3d] ajudantes de compilacao: " + std::to_string(g_burst_helpers));
+        return;
+    }
+    if (!std::strcmp(what, "skipfx")) {
+        Log("[deko3d] skipfx " + std::to_string(value) + " (antes: " + std::to_string(g_skip_fx) + ", " + std::to_string(g_fx_skipped) +
+            " draws deixados de fora)");
+        g_skip_fx = value;
+        g_fx_skipped = 0;
         return;
     }
     if (!std::strcmp(what, "burstmin")) {

@@ -11,6 +11,9 @@
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/recompiler.h"
+/* GOW3_HASH_IGNORE_BEGIN */
+#include "../../../switch/gpulib/shim/gow3_fx_patches.h"
+/* GOW3_HASH_IGNORE_END */
 
 namespace Shader {
 
@@ -78,6 +81,10 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
         program.ins_list.emplace_back(decoder.decodeInstruction(slice));
     }
 
+/* GOW3_HASH_IGNORE_BEGIN */
+    // gow3: which program this is, for Translator::Gow3FxAfter's fixes of a few of the game's shaders
+    info.gow3_code_hash = Gow3Fx::CodeHash(code.data(), code.size());
+/* GOW3_HASH_IGNORE_END */
     // Clear any previous pooled data.
     pools.ReleaseContents();
 

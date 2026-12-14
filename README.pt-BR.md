@@ -123,6 +123,8 @@ compartilhada com o contêiner é lenta) e só o pacote volta para a pasta; o jo
    **4 núcleos**, e abra o jogo sempre por ele.
 
 No jogo, **+** e **−** juntos abrem o menu de opções (resolução, FPS, clocks, overlay, cutscenes, diagnóstico).
+Sozinhos, **+** é o botão Options do controle (o menu de melhorias) e **−** o clique do touchpad (o menu de pausa:
+opções do jogo, modo foto, reiniciar do checkpoint, sair).
 
 ### Tela inicial, clocks e idioma
 

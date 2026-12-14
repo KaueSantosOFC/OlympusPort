@@ -11,6 +11,9 @@
 #include "shader_recompiler/ir/condition.h"
 #include "shader_recompiler/ir/reg.h"
 #include "shader_recompiler/ir/reinterpret.h"
+/* GOW3_HASH_IGNORE_BEGIN */
+#include "../../../../../switch/gpulib/shim/gow3_fx_patches.h"
+/* GOW3_HASH_IGNORE_END */
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/amdgpu/resource.h"
@@ -1218,12 +1221,32 @@ void Translator::Translate(IR::Block* block, u32 start_pc, IR::Condition cond,
         }
 
         TranslateInstruction(inst);
+/* GOW3_HASH_IGNORE_BEGIN */
+        Gow3FxAfter((pc - inst.length) / 4);
+/* GOW3_HASH_IGNORE_END */
     }
     if (cond != IR::Condition::True && cond != IR::Condition::False) {
         block->branch_cond = ir.ConditionRef(ir.Condition(cond));
     }
 }
 
+/* GOW3_HASH_IGNORE_BEGIN */
+/* gow3: fixes of a few of the game's shaders (gow3_fx_patches.h, from GOW3rehooked), after the instruction that starts at
+ * dword `at` of the program's code */
+void Translator::Gow3FxAfter(u32 at) {
+    if (info.gow3_code_hash == Gow3Fx::kDropShadow && at == 53) {
+        // v_mad_f32 v1: the contact shadow, mask + (1 - mask) * 2.5 * v3, v3 the projector's depth. Behind the caster
+        // the depth goes negative and the pass darkened surfaces up to the quad's edge (hard blocks in the Helios and
+        // cyclops fights): the shadow fades in over the first 0.5 % of the depth (GOW3rehooked a44bf95).
+        const IR::F32 depth{ir.GetVectorReg<IR::F32>(IR::VectorReg::V3)};
+        const IR::F32 t{ir.FPClamp(ir.FPMul(depth, ir.Imm32(200.f)), ir.Imm32(0.f), ir.Imm32(1.f))};
+        const IR::F32 weight{ir.FPMul(ir.FPMul(t, t), ir.FPFma(t, ir.Imm32(-2.f), ir.Imm32(3.f)))}; // smoothstep
+        const IR::F32 shadow{ir.GetVectorReg<IR::F32>(IR::VectorReg::V1)};
+        ir.SetVectorReg(IR::VectorReg::V1, IR::F32{ir.FPFma(ir.FPAdd(shadow, ir.Imm32(-1.f)), weight, ir.Imm32(1.f))});
+    }
+}
+
+/* GOW3_HASH_IGNORE_END */
 void Translator::TranslateInstruction(const GcnInst& inst) {
     // Emit instructions for each category.
     switch (inst.category) {
