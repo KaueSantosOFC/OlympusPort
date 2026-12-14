@@ -5284,3 +5284,25 @@ sessao compara.
   do ultimo checkpoint" no menu de pausa volta para a borda acima da praca. O menu principal as vezes perde o
   primeiro botao, e o video de abertura as vezes so pula com B e depois +. Conferir com captura.
 - Builds: A314 973371e5, A315 90b76b77, A315b 074ab865 (so o anel com cache, usada no A/B).
+
+## 2026-12-14 (continuacao) — A316: verificacao densa das texturas com periodo adaptativo
+
+- Medicao so com A/B dentro do jogo (bench_luta.py 180 --ab, mesma luta e mesma build; "draws" = tempo da thread de
+  renderizacao nos draws por quadro):
+  - vmin 1024 x 256 (faixas pequenas de vertices para o cache): 29,00 x 28,86 fps, draws 22,9 x 22,7 ms. Nada.
+  - tstable 8 x 32 (amostra das texturas estaveis mais espacada): 28,00 x 27,85 fps, draws 26,4 x 26,6 ms. Nada.
+  - tdense 64 x 1024 (limite: verificacao densa 16 vezes mais rara): 28,66 x 29,08 fps, draws 20,2 x 18,3 ms. A
+    verificacao densa custa ~1,9 ms por quadro, mais do que o perfil sugeria (TextureDense ~3,2%).
+- O que a verificacao densa pega: 126 reescritas em 85.780 verificacoes numa sessao, quase todas planos de video
+  (1920x1080 fmt 1 e 960x540 fmt 3, os buffers do decodificador), que dai em diante sao verificados todo quadro.
+- A316: periodo adaptativo. Uma textura que a verificacao densa nunca pegou (e que nao e "plain", as pequenas sem
+  compressao como os atlas de fonte, que seguem a cada 4 quadros) passa a ser verificada a cada 128 quadros depois de 4
+  verificacoes limpas e a cada 256 depois de 8; uma recarga recomeca do 64. live_cmd "tdensemax N" (64 = como antes) e
+  "tdense N" (o periodo base).
+  - Primeira versao so para as texturas estaveis (nunca mudaram nem pela amostra): tdensemax 64 x 256 = 26,40 x 26,67
+    fps, draws 28,4 x 28,1 ms, so 0,3 ms. O custo esta nas texturas recarregadas no mesmo endereco (streaming), cuja
+    troca a amostra ja ve.
+  - A316c (todas as que a densa nunca pegou): tdensemax 64 x 256 = 27,33 x 27,79 fps (+1,7%), draws 27,5 x 26,8 ms.
+    Na sessao, as 18 deteccoes da densa com periodo maior que 4 foram todas planos de video com periodo 64; nenhuma
+    textura com periodo relaxado (128/256) foi pega mudando.
+- Builds: A316 e8ef84ca (tdense), A316b 88d6ba42 (so estaveis), A316c 0313b6ed (a do commit, instalada).

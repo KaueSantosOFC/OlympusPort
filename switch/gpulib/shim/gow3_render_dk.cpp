@@ -5524,6 +5524,7 @@ struct GuestTex {
     uint32_t dkfmt = 0;
     uint64_t sampled = 0, dense_at = 0; /* frames of the last SampleSum and the last dense check */
     uint32_t same = 0;                  /* SampleSums in a row that found it unchanged */
+    uint32_t dense_same = 0;            /* A316: dense checks in a row that found it unchanged */
     uint32_t cpu_pitch = 0;             /* (A234) pitch-linear image in its own CPU-mapped block, written by the CPU */
     int8_t pool = -1;                   /* A264: PoolOf its address */
 };
@@ -5536,7 +5537,16 @@ uint32_t g_tex_stable_max = 8;
 uint64_t g_tex_stable_skips = 0;
 /* Hashing every texture densely each frame cost 35-39 ms a frame in gameplay (log 117): the dense
  * check (font atlases rewritten in place, log 107) goes round, one frame in 64 per texture */
-constexpr uint64_t DenseCheckFrames = 64, PlainCheckFrames = 4;
+constexpr uint64_t PlainCheckFrames = 4;
+/* A316: live_cmd "tdense N" (the period, 8-4096 frames), to measure what the dense check costs */
+uint64_t DenseCheckFrames = 64;
+/* A316: the dense check was ~1.9 ms a frame of the GPU thread in the Helios fight (in-game A/B tdense 64 x 1024: draws
+ * 20.2 x 18.3 ms/q); in the sessions it caught 126 rewrites in 85780 checks, nearly all of them video planes, checked
+ * every frame from then on. A texture the dense check never caught (not plain) is checked half as often after 4 clean
+ * dense checks and a quarter as often after 8, up to g_dense_max frames apart; a reload starts it over. Steady ones only:
+ * 0.3 ms (most of the cost is in textures streamed into a reused address, whose new contents the sampled check sees).
+ * live_cmd "tdensemax N" (64: as before) */
+uint64_t g_dense_max = 256;
 constexpr uint64_t PlainMaxSpan = 1u << 20;
 uint64_t g_tex_reloads = 0, g_tex_reload_failed = 0;
 uint64_t g_tex_dense_hits = 0, g_tex_sample_hits = 0, g_tex_dense_checks = 0, g_tex_reload_deferred = 0;
@@ -6059,11 +6069,14 @@ uint32_t GuestTextureDescriptor(const AmdGpu::Image& image, Kind kind, bool& int
                 g_tex_sample_hits++;
             } else {
                 t.same++;
-                const uint64_t period = t.dense_changes ? 1 : t.plain ? PlainCheckFrames : DenseCheckFrames;
+                uint64_t period = t.dense_changes ? 1 : t.plain ? PlainCheckFrames : DenseCheckFrames;
+                if (!t.dense_changes && !t.plain && g_dense_max > period)
+                    period = std::min<uint64_t>(period << std::min<uint32_t>(t.dense_same / 4, 6), g_dense_max);
                 if (g_frame - t.dense_at >= period) {
                     t.dense_at = g_frame;
                     g_tex_dense_checks++;
                     stale = TextureDense(image.Address(), t.span) != t.dense;
+                    t.dense_same = stale ? 0 : t.dense_same + 1;
                     if (stale && t.pool >= 0) g_pool_tex_changes[t.pool]++;
                     if (stale) {
                         g_tex_dense_hits++;
@@ -6126,6 +6139,7 @@ uint32_t GuestTextureDescriptor(const AmdGpu::Image& image, Kind kind, bool& int
                 t.loaded_frame = g_frame;
                 t.hash = TextureSum(image.Address(), t.span);
                 t.dense = TextureDense(image.Address(), t.span);
+                t.dense_same = 0;
                 g_stats.tex_loaded++;
             } else {
                 g_tex_reload_failed++;
@@ -9684,6 +9698,8 @@ extern "C" void gow3_dk_set_vcache(const char* what, int value) {
         gow3_sys_thread_set_priority(g_compile_thread, value);
         gow3_sys_thread_set_priority(g_translate_thread, value);
     }
+    else if (!std::strcmp(what, "tdensemax")) g_dense_max = uint64_t(value < 8 ? 8 : value > 8192 ? 8192 : value);
+    else if (!std::strcmp(what, "tdense")) DenseCheckFrames = uint64_t(value < 8 ? 8 : value > 4096 ? 4096 : value);
     else if (!std::strcmp(what, "tstable")) g_tex_stable_max = value < 1 ? 1 : value > 64 ? 64 : uint32_t(value);
     else if (!std::strcmp(what, "vstable")) g_vcache_stable_max = value < 1 ? 1 : value > 64 ? 64 : uint32_t(value);
     else if (!std::strcmp(what, "vrecover")) g_vcache_recover = value != 0;
