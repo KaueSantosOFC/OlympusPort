@@ -36,6 +36,22 @@ HOOKS = [
         "decl": "",
     },
     {
+        # 2026-12-14 (GOW3rehooked 733863d, its issue 116): SCR_ChargedPress (f_0x12bce0, the push kick's charge in
+        # MOV_PushKick) holds the charge once the charge animation's time plus two steps of f_0x1517b0 (the animation's
+        # step of the frame, the call at 0x12bf25) reaches the animation's end; the move leaves on that end. At 29.97 Hz
+        # the two steps cover 67 ms, above 30 fps less (the menu's "no limit" runs light scenes at 35-60), and when the
+        # frame before the end fell short of that window the move left with X held: Kratos kicked by himself. That step
+        # is the 29.97 Hz one when the frame is shorter (dt at +0x3cdca0, seconds).
+        "name": "carga do push kick no passo de 29,97 Hz (0x12bf2a)",
+        "label": "L_0x12bf2a:",
+        "old": "L_0x12bf2a:\n    {\n        xv_u32 a = (xv_u32)(V0); xv_u32 b = (xv_u32)(V0); xv_f32 r = (xv_f32)(a);",
+        "new": "L_0x12bf2a:\n    /* gow3 hook (scripts/game_hooks.py): the push kick's charge window at the 29.97 Hz step (GOW3rehooked 733863d) */\n"
+               "    {\n        const float dt = *(const float*)((IMG + 0x3cdca0ULL));\n"
+               "        if (dt > 0.f && dt * 29.97f < 1.f) { xv_f32 s = (xv_f32)(V0); s[0] = s[0] / (dt * 29.97f); V0 = (xv128)(s); }\n    }\n"
+               "    {\n        xv_u32 a = (xv_u32)(V0); xv_u32 b = (xv_u32)(V0); xv_f32 r = (xv_f32)(a);",
+        "decl": "",
+    },
+    {
         # A297 (GOW3rehooked 4426c2e): the Power Up menu (R_UI.WAD's PandoraMenu) moves orbs into an upgrade in DumpOrbs
         # on script event 0x64, broadcast once per game frame: the transfer ran at the frame rate. The dispatch of
         # BroadcastScriptEvent (f_0x154150, DispatchScriptEvent(script rdi, event rsi)) goes through

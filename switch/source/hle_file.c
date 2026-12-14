@@ -458,8 +458,44 @@ int hle_file_describe_addr(uint64_t addr, char *buf, size_t size) {
     return found;
 }
 
-static void log_big_read(GFile *f, uint64_t want, size_t got, const void *dst, int64_t at) {
+/* HDS600's hounds died as they spawned (2026-12-14, GOW3rehooked ea3b6af, its issue 130): the room's exit sensor
+ * (ExitSensor1) follows a bone that dips below the floor in the hounds' spawn animation, so they left the volume, fired
+ * evtDieGrp and died. The WAD's volume, its bounding sphere and the zone mesh (big-endian) reach down to -35 instead of
+ * -33. Each value is checked first: another version of the file is left alone. The game reads the WAD in 512 KB
+ * blocks, so the 640 bytes come in one read. */
+static void patch_gameplay_assets(const GFile *f, uint8_t *buf, size_t got, int64_t at) {
+    enum { VOLUME = 0x24aa238, MESH = 0x24aa378, END = 0x24aa4b8 };
+    if (at < 0 || (uint64_t)at > VOLUME || (uint64_t)at + got < END) return;
+    const char *base = strrchr(f->guest, '/');
+    if (!base || strcmp(base + 1, "HDS600.WAD")) return;
+    uint8_t *const p = buf - at;
+    if (memcmp(p + VOLUME, "ENV_evtDieGrp", sizeof("ENV_evtDieGrp")) || memcmp(p + MESH, "ENZ_evtDieGrp", sizeof("ENZ_evtDieGrp")))
+        return;
+    static const struct { uint32_t at; float expected, replacement; int big_endian; } fields[] = {
+        {0x24aa288, -24.f, -25.f, 0}, {0x24aa290, 19.865171f, 20.337772f, 0}, {0x24aa34c, -33.f, -35.f, 0},
+        {0x24aa404, -33.f, -35.f, 1}, {0x24aa414, -33.f, -35.f, 1}, {0x24aa464, -33.f, -35.f, 1},
+        {0x24aa474, -33.f, -35.f, 1}, {0x24aa4b4, -24.f, -25.f, 1},
+    };
+    enum { COUNT = sizeof(fields) / sizeof(fields[0]) };
+    uint32_t want[COUNT];
+    for (int i = 0; i < COUNT; i++) {
+        uint32_t expected, now;
+        memcpy(&expected, &fields[i].expected, 4);
+        memcpy(&want[i], &fields[i].replacement, 4);
+        if (fields[i].big_endian) expected = __builtin_bswap32(expected), want[i] = __builtin_bswap32(want[i]);
+        memcpy(&now, p + fields[i].at, 4);
+        if (now != expected) return;
+    }
+    for (int i = 0; i < COUNT; i++) memcpy(p + fields[i].at, &want[i], 4);
+    if (g_gow3_log_file) {
+        fprintf(g_gow3_log_file, "[FILE] HDS600.WAD: sensor de saida dos caes estendido ate -35 (GOW3rehooked ea3b6af)\n");
+        gow3_log_flush();
+    }
+}
+
+static void log_big_read(GFile *f, uint64_t want, size_t got, void *dst, int64_t at) {
     if (at < 0 && f->fp) at = (int64_t)ftello(f->fp) - (int64_t)got;
+    if (got) patch_gameplay_assets(f, (uint8_t *)dst, got, at);
     if (got && strstr(f->guest, ".WAD")) remember_wad_read(f, dst, got, at);
     if (!g_gow3_log_file) return;
     /* WAD reads with their destinations: a descriptor found broken in a capture can be matched

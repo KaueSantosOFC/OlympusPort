@@ -5204,3 +5204,27 @@ sessao compara.
   draws de particula por 6 s): nada ali. Falta medir numa luta (bench_luta.py --ab "skipfx 0 | skipfx 7"); so vale
   portar se o teto que o skipfx mostra for grande.
 - A311 (acdff3a5, instalada, out/builds/A311_sombra_touchpad_acdff3a5).
+
+## 2026-12-14 (continuacao) — particulas medidas, camera do Poseidon, caes do HDS600 e push kick (A312)
+
+- Particulas: bench_luta.py 90 s na luta do Helios (save "Cidade de Olimpia") com --ab "skipfx 0 | skipfx 7":
+  28,79 x 28,64 fps (draws 25,7 x 25,5 ms por quadro), e o skipfx tira mesmo o fogo dos braseiros e os rastros das
+  laminas. As particulas nao pesam no Switch: a otimizacao delas do GOW3rehooked (5fd0e9e) fica de fora.
+- Camera da luta com Poseidon x GOW3rehooked 45eeda3 (StepFrame): nao portado. O passo deles fica em 1 quadro
+  enquanto a folga do relogio cabe na fila de 2 quadros e o perdao so age em quadros de ate 1 vblank; com o nosso
+  quadro estavel de ~2 vblanks (30 fps) a folga fica presa em 2 e o passo aplicado e o medido, igual ao de hoje. A
+  causa ja vista na A270/A272 continua: picos de GPU (~50 ms a cada ~0,7 s na luta) e a variacao do dt.
+- Caes do HDS600 (GOW3rehooked ea3b6af, issue 130 deles): o ExitSensor1 segue um osso que desce abaixo do chao na
+  animacao de surgimento, os caes saiam do volume, disparavam evtDieGrp e morriam ao surgir. hle_file.c
+  patch_gameplay_assets: depois de cada leitura, o volume, a esfera e a malha da zona (big-endian) descem de -33 para
+  -35, conferindo cada valor antes (outra versao do arquivo fica intacta); log "[FILE] HDS600.WAD: sensor de saida
+  dos caes estendido". Conferido offline no HDS600.WAD do SD (bloco 586 do G3WADZ01): os 8 valores e os dois nomes
+  batem. Sem teste no jogo (nenhum save ali).
+- Push kick (GOW3rehooked 733863d, issue 116 deles): o SCR_ChargedPress (f_0x12bce0) segura a carga quando o tempo da
+  animacao mais dois passos de f_0x1517b0 chega ao fim; acima de 30 fps a janela encolhe e o Kratos chutava sozinho
+  com X seguro. scripts/game_hooks.py, 0x12bf2a: o passo de 29,97 Hz quando o quadro e mais curto. A versao nova
+  deles (edd4efd/117ba36: taxa recalculada em tempo de clipe + vigia que destrava a animacao) nao foi portada: chama
+  funcoes do jogo e no nosso ritmo (<= 30 fps em luta, passo limitado a 4 quadros = 66,7 ms) a janela ja cobre.
+- Erro evitado: o game_hooks.py da arvore de trabalho tem os ganchos de diagnostico do som (A307, scream_log.c), que
+  nao estao no repositorio publico; copiado para out/verif_publico o link falhou. O publico leva so o do push kick.
+- A312 (dfc24c90, instalada, out/builds/A312_caes_pushkick_dfc24c90).
