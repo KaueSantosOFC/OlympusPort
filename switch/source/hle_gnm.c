@@ -181,12 +181,15 @@ static void step_stats(void) {
     s_step.prev = applied;
     if (++s_step.frames < 300) return;
     if (g_gow3_log_file) {
+        extern volatile uint32_t g_gow3_cut_calls, g_gow3_cut_kept; /* x64ctx.c (A319) */
         fprintf(g_gow3_log_file, "[MOTOR] 300 quadros: passo medido 1:%u 2:%u 3:%u 4+:%u; aplicado 1:%u 2:%u 3:%u 4+:%u; "
-                "%u trocas de 1 quadro ou mais (maior %.2f); suavizacao %d\n",
+                "%u trocas de 1 quadro ou mais (maior %.2f); suavizacao %d; cortes de camera: %u chamadas, %u canais "
+                "devolvidos\n",
                 s_step.raw[0], s_step.raw[1], s_step.raw[2], s_step.raw[3], s_step.applied[0], s_step.applied[1],
                 s_step.applied[2], s_step.applied[3], s_step.changes, s_step.max_change,
-                *(volatile const int32_t *)(img + 0x1a77f34));
+                *(volatile const int32_t *)(img + 0x1a77f34), g_gow3_cut_calls, g_gow3_cut_kept);
         gow3_log_flush();
+        g_gow3_cut_calls = g_gow3_cut_kept = 0;
     }
     const float prev = s_step.prev;
     memset(&s_step, 0, sizeof(s_step));

@@ -209,6 +209,33 @@ void gow3_powerup_dispatch(X64Ctx *ctx) {
         }
     }
 }
+/* A319 (GOW3rehooked ac5499e): f_0x14f890 (called only from f_0x1538d0, for an animation controller with a cut channel)
+ * resamples a cutscene pose whose cut channel ctl+0xf0[ctl+0x12c] is fractional, i.e. inside the 30 Hz key span that
+ * holds a camera cut: half a key before or 1.5 keys after the cut. It overwrites that channel, and the next frame's
+ * test is channel - floor(channel of the last evaluation) (ctl+0x128). A frame that lands in the same span after a
+ * resample past the cut (two frames a key: the variable step above 30 fps, or slowed animation) sees a negative
+ * difference, skips the resample and shows the two shots blended for one frame: the camera halfway between them and
+ * the shadow missing (start of the City of Olympia, Gaia/Kratos). The frame's own channel value is put back.
+ * live_cmd "cortecam 0|1"; the [MOTOR] report counts the calls and the channels put back. */
+void f_0x14f890(X64Ctx *ctx);
+volatile int g_gow3_cut_keep = 1;
+volatile uint32_t g_gow3_cut_calls, g_gow3_cut_kept;
+void gow3_cut_resample(X64Ctx *ctx) {
+    const uint8_t *ctl = (const uint8_t *)(uintptr_t)ctx->rdi;
+    float *channel = NULL;
+    float value = 0.f;
+    if (g_gow3_cut_keep && ctl) {
+        float *const channels = *(float *const *)(ctl + 0xf0);
+        const int32_t index = *(const int32_t *)(ctl + 0x12c);
+        if (channels && index >= 0) channel = channels + index, value = *channel;
+    }
+    X64_CALL_DIRECT(ctx, 0x14f890ULL, f_0x14f890);
+    g_gow3_cut_calls++;
+    if (channel) {
+        if (*channel != value) g_gow3_cut_kept++;
+        *channel = value;
+    }
+}
 /* rsqrtps/rcpps as estimate + Newton step (x64simd.h); live_cmd "rcpfast 0|1" */
 volatile int g_x86_recip_fast = 1;
 uint64_t g_lattice_fills, g_lattice_kept;

@@ -52,6 +52,17 @@ HOOKS = [
         "decl": "",
     },
     {
+        # A319 (GOW3rehooked ac5499e): f_0x14f890 resamples a cutscene pose next to a camera cut and overwrites the cut
+        # channel the next frame compares against; with two frames in the same 30 Hz key span (our variable step) the
+        # second one showed the two shots blended (camera halfway, no shadow). gow3_cut_resample (x64ctx.c) puts the
+        # frame's channel back. Before live_calls: the call keeps every register synced around it.
+        "name": "canal do corte de camera depois da reamostragem (0x153916)",
+        "label": "L_0x153916:",
+        "old": "X64_CALL_DIRECT(ctx, 0x14f890ULL, f_0x14f890);",
+        "new": "/* gow3 hook (scripts/game_hooks.py): the cut channel kept (GOW3rehooked ac5499e) */ gow3_cut_resample(ctx);",
+        "decl": "struct X64Ctx; void gow3_cut_resample(struct X64Ctx *ctx); /* x64ctx.c */",
+    },
+    {
         # A297 (GOW3rehooked 4426c2e): the Power Up menu (R_UI.WAD's PandoraMenu) moves orbs into an upgrade in DumpOrbs
         # on script event 0x64, broadcast once per game frame: the transfer ran at the frame rate. The dispatch of
         # BroadcastScriptEvent (f_0x154150, DispatchScriptEvent(script rdi, event rsi)) goes through

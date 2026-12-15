@@ -5388,3 +5388,32 @@ sessao compara.
   porque ocorreu um erro").
 - A conclusao da A317 (falha de pagina) estava errada: o fim do log ~9 s depois vale para qualquer erro do canal.
 - Builds: A318 f01cbc7f (injecao so com 3 buffers), A318b 26e1673f (a do commit, instalada).
+
+## 2026-12-15 (continuacao) — A319: canal do corte de camera depois da reamostragem (GOW3rehooked ac5499e)
+
+- Issue #2 confirmada pelo usuario na v0.1.3-alpha (c6356e2b) com o save do relator: sessao de 952 s pela luta do
+  Skorpius, passando do CAV300-OUTOFICARUSSUCCESS (onde dava o erro) ate SCORPIONDEATHSEQUENCE/FINALICEEXPLO e os
+  checkpoints seguintes (Cav300_CamF40Lb, Cav300_CamC00X), sem erro da GPU, 30 fps no fim.
+- Issue #3 (perseguicao ao Hermes, simbolo de carregamento girando ao escorregar pela parede): sem log; pedidos o
+  gow3.log (apagado a cada abertura: copiar antes de abrir de novo), a versao, como o jogo foi ao SD e o save.
+- PENDENCIAS.md atualizada (15/12): resolvidos Skorpius, menu de pausa, sombra de contato, caes, chute carregado e o
+  corte de camera; nova a issue #3; desempenho: nas lutas o limite e a CPU da thread de GPU.
+- A319 (pendencia "corte de camera nas cutscenes com passo variavel"): f_0x14f890 (ResampleCameraCut no
+  GOW3rehooked; so chamada de f_0x1538d0 em 0x153916, controlador com canal de corte) reamostra a pose de uma
+  cutscene cujo canal de corte ctl+0xf0[ctl+0x12c] e fracionario (dentro do intervalo de chave de 30 Hz que tem um
+  corte de camera): meia chave antes ou 1,5 depois do corte. Ela sobrescreve o canal, e o teste do quadro seguinte e
+  canal - floor(canal da ultima avaliacao) (ctl+0x128). Um quadro que cai no mesmo intervalo depois de uma
+  reamostragem que passou do corte (dois quadros por chave: o nosso passo variavel acima de 30 fps, ou animacao
+  lenta) ve diferenca negativa, pula a reamostragem e mostra os dois planos misturados por um quadro (camera no meio
+  do caminho, sem sombra; inicio da cidade de Olimpia, Gaia/Kratos).
+  - scripts/game_hooks.py: a chamada em 0x153916 passa por gow3_cut_resample (x64ctx.c), que guarda o valor do canal
+    do quadro, chama f_0x14f890 e devolve o valor. Antes do live_calls: a chamada mantem todos os registradores.
+  - live_cmd "cortecam 0|1"; a linha [MOTOR] (a cada 300 quadros) conta as reamostragens e os canais devolvidos.
+- Teste no console (A319 6f0c4c96, save da cidade de Olimpia, saida da caverna, cutscene do tita e a praca do
+  Helios): f_0x14f890 e chamada em todo quadro para os controladores com canal de corte (300-4800 chamadas a cada 300
+  quadros; ela mesma decide se reamostra); em toda a sessao a reamostragem sobrescreveu o canal 1 vez, devolvido pelo
+  gancho. Imagem e jogo normais ate a praca. O quadro misturado nao da para ver por captura (dura um quadro).
+- scripts/referencia.json: o codigo de referencia estava no 537bf25; o gancho do chute carregado (6eb7f83) mudou o
+  codigo sem regrava-lo, e quem gerou a v0.1.2/v0.1.3 viu "codigo: DIFERENTE do build testado". Regravado com a
+  A319 (so o "codigo" muda: 173298a0...).
+- Builds: A319 6f0c4c96 (testada), A319b d085e768 (= A319 com o rotulo "chamadas" no [MOTOR]; a do commit, instalada).

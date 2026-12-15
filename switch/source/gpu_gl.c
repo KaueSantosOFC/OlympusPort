@@ -587,6 +587,10 @@ void gpu_remote_command(const char *line) {
         extern volatile int g_gow3_hdr_slots; /* x64ctx.c (A280) */
         g_gow3_hdr_slots = v != 0;
         if (g_gow3_log_file) fprintf(g_gow3_log_file, "[CMD] hdrslots %d (slots de vertice limpos antes da luminancia HDR)\n", v);
+    } else if (sscanf(line, "cortecam %d", &v) == 1) {
+        extern volatile int g_gow3_cut_keep; /* x64ctx.c (A319): the cut channel put back after the camera-cut resample */
+        g_gow3_cut_keep = v != 0;
+        if (g_gow3_log_file) fprintf(g_gow3_log_file, "[CMD] cortecam %d\n", g_gow3_cut_keep);
     } else if (sscanf(line, "orbs %d", &v) == 1) {
         extern volatile int g_gow3_orb_rate; /* x64ctx.c (A297): 0 off, else ticks a second (1 = on, at 60) */
         g_gow3_orb_rate = v == 1 ? 60 : v < 0 ? 0 : v > 480 ? 480 : v;
