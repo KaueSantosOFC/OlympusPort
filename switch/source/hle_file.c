@@ -75,6 +75,8 @@ typedef struct {
     Mutex io;            /* position + read/write as one step: reads run without the HLE lock */
     WadZ *z;             /* a compressed WAD (A306, wadz.c): reads, seeks and sizes go through it; fp is its file */
     uint64_t zpos;       /* its position (plain bytes) */
+    int music;           /* a stream in SOUNDS/STREAMS_PS4/MUSIC: its reads are counted (music_read) */
+    uint64_t music_bytes;
 } GFile;
 static GFile s_files[MAX_FILES];
 static uint64_t s_opens, s_reads, s_bytes;
@@ -388,6 +390,7 @@ static uint64_t k_open(X64Ctx *ctx) {
     else if (strstr(guest, "/CINEMATICS/") && strlen(guest) > 4 && !strcasecmp(guest + strlen(guest) - 4, ".BSF")) s_cinematic_open = 1;
     snprintf(f->guest, sizeof(f->guest), "%s", guest);
     snprintf(f->host, sizeof(f->host), "%s", path);
+    f->music = strstr(guest, "/MUSIC/") != NULL;
     s_opens++;
     if (g_gow3_log_file) { fprintf(g_gow3_log_file, "[FILE] open(%s) -> fd %d\n", guest, fd); gow3_log_flush(); }
     return (uint64_t)fd;
@@ -584,6 +587,33 @@ static void read_job(void *arg) {
     mutexUnlock(&j->f->io);
 }
 
+/* Music streams (the .XVAG files in EXEC/SOUNDS/STREAMS_PS4/MUSIC): bytes read from each open one, in the log every
+   10 s while one is read. Players hear two tracks at once in several places (PENDENCIAS item 2), and the files of a
+   loop and of the track that replaces it stay open together until the next level: a loop still read is still playing. */
+static uint64_t s_music_tick;
+static void music_read(GFile *f, size_t n) {
+    if (!f->music || !n) return;
+    __atomic_add_fetch(&f->music_bytes, n, __ATOMIC_RELAXED);
+    const uint64_t now = armGetSystemTick();
+    uint64_t last = __atomic_load_n(&s_music_tick, __ATOMIC_RELAXED);
+    if (last && now - last < armNsToTicks(10000000000ULL)) return;
+    if (!__atomic_compare_exchange_n(&s_music_tick, &last, now, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) || !last) return;
+    char line[600] = "";
+    size_t m = 0;
+    for (int i = 3; i < MAX_FILES && m < sizeof(line) - 64; i++) {
+        GFile *g = &s_files[i];
+        if (g->used != 1 || !g->music) continue;
+        const unsigned long long kb = __atomic_exchange_n(&g->music_bytes, 0, __ATOMIC_RELAXED) >> 10;
+        const char *name = strrchr(g->guest, '/');
+        name = name ? name + 1 : g->guest;
+        m += (size_t)snprintf(line + m, sizeof(line) - m, " %.*s %llu KB;", (int)strcspn(name, "."), name, kb);
+    }
+    if (g_gow3_log_file) {
+        fprintf(g_gow3_log_file, "[MUSICA] lido em %.1f s:%s\n", (double)armTicksToNs(now - last) * 1e-9, line);
+        gow3_log_flush();
+    }
+}
+
 static uint64_t k_read(X64Ctx *ctx) {
     GFile *f = file_of((int)ctx->rdi);
     if (!f || !f->fp) return SCE_ERR(9);
@@ -591,6 +621,7 @@ static uint64_t k_read(X64Ctx *ctx) {
     hle_offload(read_job, &j);
     size_t n = j.got;
     s_reads++; s_bytes += n;
+    music_read(f, n);
     log_big_read(f, ctx->rdx, n, j.dst, f->z ? (int64_t)(f->zpos - n) : -1);
     return n;
 }
@@ -603,6 +634,7 @@ static uint64_t k_pread(X64Ctx *ctx) {
     size_t n = j.got;
     if (j.seek_err) return sce_error(j.seek_err);
     s_reads++; s_bytes += n;
+    music_read(f, n);
     log_big_read(f, ctx->rdx, n, j.dst, (int64_t)ctx->rcx);
     return n;
 }

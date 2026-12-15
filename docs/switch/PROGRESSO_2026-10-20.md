@@ -5417,3 +5417,25 @@ sessao compara.
   codigo sem regrava-lo, e quem gerou a v0.1.2/v0.1.3 viu "codigo: DIFERENTE do build testado". Regravado com a
   A319 (so o "codigo" muda: 173298a0...).
 - Builds: A319 6f0c4c96 (testada), A319b d085e768 (= A319 com o rotulo "chamadas" no [MOTOR]; a do commit, instalada).
+
+## 2026-12-15 (continuacao) — leitura de cada musica no log (A320) e as issues #3 e #4
+
+- Issue #2 fechada: o relator confirmou que a luta do Skorpius passa na v0.1.3-alpha.
+- Musica (PENDENCIAS item 2): o usuario jogou um jogo novo ate depois do Poseidon (822 s) sem distinguir se houve
+  duas musicas. No log, o arquivo do loop e o da musica seguinte ficam abertos juntos ate a fase seguinte em cada
+  troca (POS05003L com POS05004E, POS20004L com POS22501E, POS40001L com POS40002E de 641 a 761 s). Arquivo aberto
+  nao e musica tocando: falta saber se o loop continua sendo lido.
+- O "SCREAM Error: cause 11" dos logs nao e a causa: e um som do proprio jogo (banco GEN1) que sorteia um numero e,
+  na maioria das vezes, pula para um marcador que nao existe e para ali (toca so as vezes); igual no PS4, onde a
+  mensagem e muda.
+- A320 (switch/source/hle_file.c): as leituras de cada .XVAG da pasta MUSIC sao somadas, e a cada 10 s (quando uma
+  musica e lida) o log diz quanto cada musica aberta leu: "[MUSICA] lido em 10.2 s: BAS20001L 544 KB; BAS20002S 0
+  KB;". Teste no console (luta da praca do Helios, 200 s): uma musica tocando le ~544 KB a cada 10 s; a seguinte fica
+  aberta com 0 KB ate o loop fechar e entao passa a ser lida. Sem sobreposicao nesse trecho.
+- Issue #3 (perseguicao ao Hermes, v0.1.0, arquivos baixados prontos): o log mostra
+  "open(/app0/EXEC/WAD/PS4_LE/R_W_SOUL2.WAD) -> nao encontrado" e depois o jogo segue desenhando a 30 fps com a
+  camera parada (esperando o arquivo). Na copia completa (a do console de testes) existem R_W_SOUL0 a R_W_SOUL4. O
+  save enviado e de "A Chama do Olimpo" (8:38), depois da perseguicao. Falta: avisar na tela o arquivo que nao foi
+  achado.
+- Issue #4: crash na sequencia do medo do Kratos (perto do fim), sem log ainda.
+- Build: A320 ff7bbaca (out/builds/A320_musica_leitura_ff7bbaca, instalada).
