@@ -5439,3 +5439,12 @@ sessao compara.
   achado.
 - Issue #4: crash na sequencia do medo do Kratos (perto do fim), sem log ainda.
 - Build: A320 ff7bbaca (out/builds/A320_musica_leitura_ff7bbaca, instalada).
+- A321 (issue #3, prometido na resposta): um .WAD que o jogo abre e nao esta no cartao mostra um aviso na tela por
+  120 s ("Arquivo do jogo faltando": o caminho e "gere de novo pelo gerador ... a partir da sua copia", pt/en/es) e
+  uma linha no log ("[FILE] arquivo do jogo faltando: ..."). So WAD: nos logs guardados aqui nenhum WAD falta numa copia
+  completa; faltam normalmente as legendas .TXT das cutscenes e HD_BATTLECRY_02-POS.XVAG (o jogo pede e nao existe).
+  sdmc:/switch/gow3/simular_wad_faltando com o nome de um WAD (R_HARPY10.WAD) o faz faltar, para teste, sem apagar
+  nada. Teste no console (b661230b, save da cidade de Olimpia): com R_HARPY10.WAD simulado o carregamento para com o
+  omega girando (como na issue #3) e o aviso aparece; sem a simulacao o save carrega normal e nao ha aviso.
+- Build: A321 b661230b (out/builds/A321_wad_faltando_b661230b, instalada). AUTOSAVE do usuario ("Monte Olimpo")
+  conferido igual ao backup antes e depois dos testes.

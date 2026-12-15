@@ -283,6 +283,57 @@ static void bonus_missing(const char *path) {
                            "EXEC/SOUNDS/STREAMS_PS4/CINEMATICS/BONUS*.XVAG."), 6);
 }
 
+/* A321 (issue #3: a player's downloaded copy of the game lacked EXEC/WAD/PS4_LE/R_W_SOUL2.WAD, and the game waited for
+ * it with its loading symbol turning, forever). No log of a complete copy has a .WAD the game opens missing, so one that
+ * is gets a notice naming it. sdmc:/switch/gow3/simular_wad_faltando holds a WAD name (R_HARPY10.WAD) that is then
+ * treated as missing, for a test (nothing is deleted) */
+static char s_wad_sim[64];
+static int s_wad_sim_read;
+static const char *base_name(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+static int is_game_wad(const char *guest) {
+    const size_t len = strlen(guest);
+    return len > 4 && !strcasecmp(guest + len - 4, ".WAD") && strstr(guest, "/WAD/");
+}
+static int wad_simulated_missing(const char *guest) {
+    if (!s_wad_sim_read) {
+        s_wad_sim_read = 1;
+        FILE *fp = fopen("sdmc:/switch/gow3/simular_wad_faltando", "rb");
+        if (fp) {
+            const size_t n = fread(s_wad_sim, 1, sizeof(s_wad_sim) - 1, fp);
+            fclose(fp);
+            s_wad_sim[n] = 0;
+            s_wad_sim[strcspn(s_wad_sim, " \r\n")] = 0;
+        }
+    }
+    return s_wad_sim[0] && is_game_wad(guest) && !strcasecmp(base_name(guest), s_wad_sim);
+}
+static void wad_missing(const char *guest) {
+    static uint64_t at;
+    if (!is_game_wad(guest)) return;
+    const uint64_t now = armGetSystemTick();
+    if (at && armTicksToNs(now - at) < 8000000000ULL) return;
+    at = now;
+    const char *rel = strstr(guest, "/EXEC/");
+    rel = rel ? rel + 1 : guest;
+    char text[400];
+    snprintf(text, sizeof(text),
+             gow3_tr("Falta no cartão SD: %s\n"
+                     "A cópia do jogo está incompleta: gere de novo pelo gerador\n"
+                     "(\"Preparar o jogo para o cartão SD\") a partir da sua cópia.",
+                     "Not on the SD card: %s\n"
+                     "The game copy is incomplete: make it again with the generator\n"
+                     "(\"Prepare the game for the SD card\") from your own copy.",
+                     "No está en la tarjeta SD: %s\n"
+                     "La copia del juego está incompleta: hazla de nuevo con el generador\n"
+                     "(\"Preparar el juego para la tarjeta SD\") a partir de tu copia."),
+             rel);
+    if (g_gow3_log_file) { fprintf(g_gow3_log_file, "[FILE] arquivo do jogo faltando: %s (aviso na tela)\n", guest); gow3_log_flush(); }
+    ui_notice_show(gow3_tr("Arquivo do jogo faltando", "Game file missing", "Falta un archivo del juego"), text, 120);
+}
+
 static int stat_off(const char *path, struct stat *st, int *err) {
     if (s_bonus_sim < 0) s_bonus_sim = access("sdmc:/switch/gow3/simular_sem_bonus", F_OK) == 0;
     if (s_bonus_sim && is_bonus_media(path, 0)) {
@@ -364,7 +415,7 @@ static uint64_t k_open(X64Ctx *ctx) {
     memset(f, 0, sizeof(*f));
     f->used = 2; /* reserved: other guest threads run while the IO thread opens it */
     struct stat st;
-    int exists = stat_off(path, &st, NULL) == 0;
+    int exists = !wad_simulated_missing(guest) && stat_off(path, &st, NULL) == 0;
     if (exists && S_ISDIR(st.st_mode)) {
         if ((flags & 3) || !list_directory(f, path)) { f->used = 0; return (flags & 3) ? SCE_ERR(21) : SCE_ERR(13); }
     } else {
@@ -372,6 +423,7 @@ static uint64_t k_open(X64Ctx *ctx) {
         if (!exists && !(flags & 0x200)) {
             f->used = 0;
             if (g_gow3_log_file) { fprintf(g_gow3_log_file, "[FILE] open(%s) -> nao encontrado (%s)\n", guest, path); gow3_log_flush(); }
+            wad_missing(guest);
             return SCE_ERR(2);
         }
         if (exists && (flags & 0x800) && (flags & 0x200)) { f->used = 0; return SCE_ERR(17); }

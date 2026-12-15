@@ -23,37 +23,33 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
 4. **Shaders sem o cache do [Y]**: cada efeito novo trava um pouco na primeira vez que aparece. Com o cache, o contrato
    de variantes prevê ~99% dos programas; o resto (formato do stream de algumas malhas, modos mistos de passe) ainda
    compila durante o jogo.
-5. **Arquivo do jogo faltando deixa o símbolo de carregamento girando para sempre**
-   ([issue #3](https://github.com/KaueSantosOFC/OlympusPort/issues/3), perseguição ao Hermes): na cópia do jogador
-   faltava `EXEC/WAD/PS4_LE/R_W_SOUL2.WAD` (arquivos baixados prontos, não gerados da própria cópia), e o jogo espera
-   o arquivo sem fim. Falta avisar na tela qual arquivo não foi achado.
-6. **Crash na sequência do medo do Kratos** (perto do fim do jogo)
+5. **Crash na sequência do medo do Kratos** (perto do fim do jogo)
    ([issue #4](https://github.com/KaueSantosOFC/OlympusPort/issues/4)): esperando o log e o save.
 
 ## Médio
 
-7. Programas do EBOOT (passes de pós-processamento) fora do pré-carregamento: a ferramenta só acha código nos WADs.
-8. Estalos de áudio ocasionais nas lutas.
-9. Parede do baú vista de longe, feixe de água, saias pulando.
-10. No menu principal, os relâmpagos da tempestade deixam manchas brancas no rosto do Kratos por alguns quadros
-    (luz por vértice saturada); nenhuma opção do renderizador muda isso.
-11. Resolução dinâmica abaixo de 540p quebrada (fica desligada).
-12. Devolução de memória do pool de nível (A276): desligada por padrão desde que derrubou o jogo ao carregar o OLY230.
+6. Programas do EBOOT (passes de pós-processamento) fora do pré-carregamento: a ferramenta só acha código nos WADs.
+7. Estalos de áudio ocasionais nas lutas.
+8. Parede do baú vista de longe, feixe de água, saias pulando.
+9. No menu principal, os relâmpagos da tempestade deixam manchas brancas no rosto do Kratos por alguns quadros
+   (luz por vértice saturada); nenhuma opção do renderizador muda isso.
+10. Resolução dinâmica abaixo de 540p quebrada (fica desligada).
+11. Devolução de memória do pool de nível (A276): desligada por padrão desde que derrubou o jogo ao carregar o OLY230.
     Sem ela o jogo roda sessões longas sem crash, mas a memória usada cresce entre as fases. Liga com
     `sdmc:/switch/gow3/devolver_on`.
-13. Ajudantes de compilação (A258): desligados por padrão desde que congelaram o jogo ~27 s num teste de estresse.
+12. Ajudantes de compilação (A258): desligados por padrão desde que congelaram o jogo ~27 s num teste de estresse.
     Ligam com `sdmc:/switch/gow3/dk_burst` (1 ou 2).
 
 ## Baixo / depois
 
-14. Divisão do lock do HLE (item 4 do plano de CPU).
-15. PGO de novo.
-16. Cache DKSH comprimido com dicionário (~6x menor no SD).
-17. Nativos f_0x1fcab0 / f_0x1fc7c0.
-18. Degamma por view sRGB em vez de no shader, tirando o bit da especialização (reduz variantes; exige um cache novo).
-19. Do renut_nx_ultimate_base: geração de quadros LSFG no deko3d (custa GPU; seria uma opção desligada) e vídeos em
+13. Divisão do lock do HLE (item 4 do plano de CPU).
+14. PGO de novo.
+15. Cache DKSH comprimido com dicionário (~6x menor no SD).
+16. Nativos f_0x1fcab0 / f_0x1fc7c0.
+17. Degamma por view sRGB em vez de no shader, tirando o bit da especialização (reduz variantes; exige um cache novo).
+18. Do renut_nx_ultimate_base: geração de quadros LSFG no deko3d (custa GPU; seria uma opção desligada) e vídeos em
     H.265 (menos espaço no SD).
-20. Arredondamento da lente de Hera (portado do GOW3rehooked): em todas as versões publicadas, e o save da issue #2
+19. Arredondamento da lente de Hera (portado do GOW3rehooked): em todas as versões publicadas, e o save da issue #2
     (no Skorpius) já passou do jardim de Hera; provavelmente funciona, falta ver no console.
 
 ## Resolvido desde a lista de 11/12
@@ -68,6 +64,10 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
 - Chute carregado disparando sozinho acima de 30 FPS (GOW3rehooked 733863d) (A312).
 - Corte de câmera nas cutscenes com passo variável: um quadro com a câmera entre os dois planos e sem sombra
   (GOW3rehooked ac5499e) (A319).
+- Arquivo do jogo faltando deixava o símbolo de carregamento girando para sempre
+  ([issue #3](https://github.com/KaueSantosOFC/OlympusPort/issues/3), perseguição ao Hermes: faltava
+  `R_W_SOUL2.WAD` na cópia baixada pronta do jogador): agora um aviso na tela diz qual WAD não está no cartão e manda
+  gerar o jogo de novo pelo gerador (A321).
 - Ferramenta de tempo de GPU por shader (`gpuperfil`) e relatório do erro da GPU com tipo, endereço e trilha dos draws
   (A313, A317).
 
