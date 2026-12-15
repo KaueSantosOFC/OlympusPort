@@ -5448,3 +5448,13 @@ sessao compara.
   omega girando (como na issue #3) e o aviso aparece; sem a simulacao o save carrega normal e nao ha aviso.
 - Build: A321 b661230b (out/builds/A321_wad_faltando_b661230b, instalada). AUTOSAVE do usuario ("Monte Olimpo")
   conferido igual ao backup antes e depois dos testes.
+- Musica, jogo novo no console (A321, Espartano, o Kratos lutando sozinho 210 s na primeira luta da Gaia;
+  out/capturas/gow3_musica_jogonovo.log): a musica seguinte e aberta antes, le ~255 KB (o buffer) e fica em 0 KB ate a
+  anterior fechar; so entao e lida a ~544 KB por 10 s (POS05005I -> POS05001L -> POS05010L, com POS05007I esperando).
+  Nunca duas a ~544 KB na mesma janela. O caso suspeito do log do usuario (POS05003L e POS05004E abertos juntos de
+  140 a 281 s e fechados juntos na troca de fase; o mesmo com POS40001L/POS40002E no Poseidon) vem depois, na subida
+  pela Gaia, onde o teste automatico nao chega. As linhas [MUSICA] nesse ponto dizem se o final esperou para sempre
+  (0 KB) ou se os dois tocaram.
+- O jogo novo gravou o AUTOSAVE; o do usuario ("Monte Olimpo" 0:13:22) foi devolvido do backup e conferido.
+- Scripts de teste do console recriados em out/teste_console/con.py (o scratchpad foi apagado pelo sistema, com os
+  logs do dia; as conclusoes estao aqui).
