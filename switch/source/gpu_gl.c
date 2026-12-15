@@ -538,6 +538,7 @@ void gpu_remote_command(const char *line) {
                sscanf(line, "samplerlod %d", &v) == 1 || sscanf(line, "blocks %d", &v) == 1 ||
                sscanf(line, "tstable %d", &v) == 1 || sscanf(line, "twin %d", &v) == 1 || sscanf(line, "tdense %d", &v) == 1 || sscanf(line, "tdensemax %d", &v) == 1 ||
                sscanf(line, "trilha %d", &v) == 1 || sscanf(line, "gpufalha %d", &v) == 1 ||
+               sscanf(line, "vtxum %d", &v) == 1 || sscanf(line, "cmdborda %d", &v) == 1 ||
                sscanf(line, "cprio %d", &v) == 1 || sscanf(line, "varsnap %d", &v) == 1 || sscanf(line, "missnap %d", &v) == 1 ||
                sscanf(line, "cboost %d", &v) == 1 || sscanf(line, "occlgroup %d", &v) == 1 ||
                sscanf(line, "occlwait %d", &v) == 1 || sscanf(line, "earlystencil %d", &v) == 1 || sscanf(line, "eqlights %d", &v) == 1 || sscanf(line, "eqbias %d", &v) == 1 || sscanf(line, "eqslope %d", &v) == 1 ||sscanf(line, "occldump %d", &v) == 1 || sscanf(line, "occlcheck %d", &v) == 1 || sscanf(line, "occllearn %d", &v) == 1 || sscanf(line, "lightcull %d", &v) == 1 || sscanf(line, "luzrapida %d", &v) == 1 ||

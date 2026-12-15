@@ -5348,3 +5348,43 @@ sessao compara.
   32,2 ms (~0,5 ms); a cada 4 draws (A317b, a do commit) 25,35 x 24,81 fps, draws 32,5 x 32,6 ms: nada mensuravel.
 - Sem save perto do Skorpius aqui (o mais adiantado, "Camara da Chama", esta em Oly100; a luta e em Cav300).
 - Builds: A317 61336295 (marcador em todo draw), A317b 5ed904c8 (a do commit, instalada).
+
+## 2026-12-15 — A318: o erro da GPU no Skorpius era o deko3d reservando 5 palavras e escrevendo 6 (issue #2)
+
+- Log novo da issue #2 (v0.1.2-alpha, com a trilha) e o save de antes da luta (salvamento automatico "洞穴", Cav300,
+  5h25 de jogo). O erro nao era falha de pagina:
+  "erro do canal: erro de metodo (irq 0x00100000) [b197:7c4] = 0x200308e0; palavras: 00000002 00100000 00001f10
+  00000000 200308e0 0000b197 00000000 00000000", depois de CAV300-OUTOFICARUSSUCCESS, frame 21374.
+  - b197 e a classe 3D; o metodo 0x7c4 e VertexArrayLimit[2], a metade de cima do limite do stream de vertices 2
+    (engine_3d.def: 0x7C0 VertexArrayLimit array[16] iova). So os 8 bits de baixo valem: o valor foi recusado.
+  - 0x200308e0 nao e um endereco: e um cabecalho de comando (incremental, 3 palavras, subcanal 0, metodo 0x8E0
+    ConstbufSelectorSize), o de dkCmdBufBindUniformBuffer. A GPU leu um comando no lugar de um dado.
+- A causa, no deko3d 0.5.0 (third_party/deko3d e a libdeko3d.a do devkitPro, conferido no ELF: `add w3, w3, w3, lsl
+  #2` = 5 x numBuffers na reserva, 24 bytes por buffer no laco): dkCmdBufBindVtxBuffers reserva 5 palavras por buffer
+  e escreve 6 (Start e Limit, cada um cabecalho + iova). O CmdBufWriter sem verificacao nao confere o espaco a cada
+  comando, e a CmdBuf do usuario nao tem palavras reservadas no fim do bloco. Com 3 buffers e exatamente 16 palavras
+  livres no bloco, a reserva de 15 passa e as 18 palavras vao ate 2 alem do fim. O AddCmdMemory entregava o bloco
+  seguinte logo depois, entao o proximo comando (o buffer de constantes do LightCullApply, cabecalho 0x200308e0)
+  sobrescrevia essas 2 palavras, que ainda estavam no trecho enviado a GPU: a metade de cima do limite recebia o
+  cabecalho. Com 17 livres so a metade de baixo vazava (limite errado, sem erro); com 1 ou 2 buffers nao ha como
+  vazar a palavra de cima. Draws com 3 buffers de vertices sao raros (nenhum na cidade de Olimpia nem na sala dos
+  soldados: o teste abaixo, sem completar ate 3, nunca disparou), e a luta do Skorpius tem varios: por isso o mesmo
+  ponto nos dois consoles e nas tres versoes, mesmo com a trilha mudando onde os blocos acabam.
+  Nas outras funcoes de bind/draw usadas por frame a reserva cobre o que e escrito (uniform, storage, texturas,
+  imagens, VtxAttribState, VtxBufferState, indices, draws). dkCmdBufSetScissors reserva 3 e escreve 4 por scissor,
+  mas so e chamada com 1 (reserva 3 so passa com 4 livres).
+- A318 (gow3_render_dk.cpp):
+  - os buffers de vertices sao ligados um por chamada (reserva 5 com no minimo 6 livres: sempre cabe); live_cmd
+    "vtxum 0" volta a uma chamada para todos;
+  - AddCmdMemory deixa 256 bytes sem uso depois de cada bloco (CmdGuard): uma reserva curta de outra funcao vaza para
+    a folga, que nunca e reaproveitada, e nao para o bloco seguinte;
+  - live_cmd "cmdborda 1": no proximo bind de vertices (completado ate 3 buffers, os streams a mais desligados pelo
+    VtxBufferState ja gravado) a CmdBuf fica com exatamente 16 palavras no bloco e o bloco seguinte comeca logo
+    depois (le m_cmdPos/m_cmdEnd da CmdBuf do deko3d 0.5.0 em +112/+120).
+- Teste no console (save da cidade de Olimpia, caverna): com a correcao, 5 x "cmdborda 1" dispararam ("3 buffers de
+  vertices com 16 palavras no fim do bloco ... vtxum 1") e o jogo seguiu normal; com "vtxum 0", uma "cmdborda 1" deu
+  na hora "erro de metodo (irq 0x00100000) [b197:7c4] = 0x200308e0; palavras: 00000002 00100000 00001f10 00000000
+  200308e0 0000b197 00000000 00000000", identico ao da issue, e o sistema fechou o jogo ("O software foi fechado
+  porque ocorreu um erro").
+- A conclusao da A317 (falha de pagina) estava errada: o fim do log ~9 s depois vale para qualquer erro do canal.
+- Builds: A318 f01cbc7f (injecao so com 3 buffers), A318b 26e1673f (a do commit, instalada).

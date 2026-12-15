@@ -742,17 +742,53 @@ uint64_t g_render_pass_key = 0; /* the targets bound: draws after a dispatch go 
 int g_slot = 0;
 bool g_upload_full_reported = false, g_cmd_full_reported = false;
 
+/* A318 (issue #2, the Skorpius fight): deko3d 0.5.0's dkCmdBufBindVtxBuffers reserves 5 command words a buffer and
+ * writes 6. With 3 buffers and exactly 16 words left in a chunk, its last 2 words went past the chunk's end, where
+ * the next chunk started, and the next command overwrote them before the GPU read them: the upper half of vertex
+ * stream 2's limit got a "bind uniform buffer" header (method error [b197:7c4] = 0x200308e0, the queue in error,
+ * the game closed by the system). The vertex buffers are now bound one a call (5 reserved leaves 6 free at least);
+ * live_cmd "vtxum 0" goes back to one call for all. This gap after each chunk keeps any other short reservation
+ * from reaching the next one. */
+constexpr uint32_t CmdGuard = 256;
+bool g_vtx_one = true;
+/* live_cmd "cmdborda 1" (A318): the next vertex buffers bind (made 3 at least) finds exactly 16 words left in its
+ * chunk and the next chunk right after them, as by chance in issue #2 (tests the fix: with "vtxum 0" the GPU fails).
+ * Reads deko3d 0.5.0's CmdBuf: m_cmdPos at +112, m_cmdEnd at +120 (dkCmdBufBindVtxBuffers' disassembly). */
+std::atomic<int> g_cmd_edge{0};
+
 void AddCmdMemory(void*, DkCmdBuf cmdbuf, size_t min) {
     FrameSlot& s = g_slots[g_slot];
-    const uint32_t chunk = std::max<uint32_t>(CmdChunk, uint32_t((min + 0xfff) & ~size_t(0xfff)));
+    const uint32_t chunk = std::max<uint32_t>(CmdChunk, uint32_t((min + CmdGuard + 0xfff) & ~size_t(0xfff)));
     if (s.cmd_used + chunk > CmdSlotSize) {
         /* out of command memory this frame: wrap (corrupts this frame's commands at worst) */
         if (!g_cmd_full_reported) Log("[deko3d] falha: memoria de comandos do frame esgotada no frame " + std::to_string(g_frame));
         g_cmd_full_reported = true;
         s.cmd_used = 0;
     }
-    dkCmdBufAddMemory(cmdbuf, s.cmd_mem, s.cmd_used, chunk);
+    dkCmdBufAddMemory(cmdbuf, s.cmd_mem, s.cmd_used, chunk - CmdGuard);
     s.cmd_used += chunk;
+}
+
+void CmdEdgeInject(uint32_t nbuf) {
+    FrameSlot& s = g_slots[g_slot];
+    uint8_t* const base = static_cast<uint8_t*>(dkMemBlockGetCpuAddr(s.cmd_mem));
+    uint32_t** const pos = reinterpret_cast<uint32_t**>(reinterpret_cast<uint8_t*>(g_cmd) + 112);
+    uint32_t** const end = pos + 1;
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(*pos);
+    const uint8_t* e = reinterpret_cast<const uint8_t*>(*end);
+    if (p < base || e > base + s.cmd_used || p > e) {
+        g_cmd_edge.store(0);
+        Log("[deko3d] cmdborda: o CmdBuf do deko3d nao e o esperado; nada feito");
+        return;
+    }
+    if (e - p < 16 * 4) return; /* the chunk's last words: the next bind */
+    g_cmd_edge.store(0);
+    *end = *pos + 16;
+    s.cmd_used = uint32_t(reinterpret_cast<uint8_t*>(*end) - base);
+    char b[200];
+    std::snprintf(b, sizeof(b), "[deko3d] cmdborda: %u buffers de vertices com 16 palavras no fim do bloco (comandos em +%u, vtxum %d)", nbuf,
+                  s.cmd_used, int(g_vtx_one));
+    Log(b);
 }
 
 /* Copies `bytes` into this frame's upload ring: its GPU address, 0 when the ring is full */
@@ -7116,7 +7152,18 @@ void BindVertexInputs(const DkProgram& p, const Regs& regs, uint32_t vertices, u
     dkCmdBufBindVtxAttribState(g_cmd, attribs, DK_MAX_VERTEX_ATTRIBS);
     if (nbuf) {
         dkCmdBufBindVtxBufferState(g_cmd, buffers, nbuf);
-        dkCmdBufBindVtxBuffers(g_cmd, 0, extents, nbuf);
+        uint32_t nbind = nbuf;
+        if (g_cmd_edge.load(std::memory_order_relaxed)) {
+            /* the test binds 3 at least (few draws have 3: none in the Olympus city): the streams past nbuf, off by
+             * the state above, get the first buffer */
+            for (; nbind < 3; nbind++) extents[nbind] = extents[0];
+            CmdEdgeInject(nbind);
+        }
+        if (g_vtx_one) {
+            for (uint32_t b = 0; b < nbind; b++) dkCmdBufBindVtxBuffers(g_cmd, b, &extents[b], 1); /* A318 */
+        } else {
+            dkCmdBufBindVtxBuffers(g_cmd, 0, extents, nbind);
+        }
     }
 }
 
@@ -9831,6 +9878,8 @@ extern "C" void gow3_dk_set_vcache(const char* what, int value) {
     }
     else if (!std::strcmp(what, "trilha")) g_trail_on = value != 0;
     else if (!std::strcmp(what, "gpufalha")) g_fault_inject.store(value);
+    else if (!std::strcmp(what, "vtxum")) g_vtx_one = value != 0;
+    else if (!std::strcmp(what, "cmdborda")) g_cmd_edge.store(value);
     else if (!std::strcmp(what, "tdensemax")) g_dense_max = uint64_t(value < 8 ? 8 : value > 8192 ? 8192 : value);
     else if (!std::strcmp(what, "tdense")) DenseCheckFrames = uint64_t(value < 8 ? 8 : value > 4096 ? 4096 : value);
     else if (!std::strcmp(what, "tstable")) g_tex_stable_max = value < 1 ? 1 : value > 64 ? 64 : uint32_t(value);
