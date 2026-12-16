@@ -11,12 +11,13 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
 1. **Câmera na luta com Poseidon** (POS400): às vezes se afasta ou anda para o lado. A correção de ritmo do passo do
    GOW3rehooked (45eeda3) não muda nada aqui (nossos quadros ficam em ~2 vblanks); o problema parece vir dos picos de
    GPU.
-2. **Música sobreposta ou que não termina**: jogadores relatam em vários pontos do jogo. O log diz quanto cada música
-   é lida a cada 10 s (linhas `[MUSICA]`). No normal, a música seguinte é aberta antes, lê ~255 KB e espera em 0 KB;
-   quando a anterior fecha, passa a ser lida (~544 KB a cada 10 s). Em alguns pontos, o loop e o final da área fecham
-   juntos só na troca de fase (POS05003L com POS05004E; POS40001L com POS40002E no Poseidon): ou o final não tocou ou
-   tocaram os dois. Falta um log com as linhas `[MUSICA]` num desses pontos. O "SCREAM Error: cause 11" dos logs
-   antigos não é a causa: vem de um som do próprio jogo feito para tocar só às vezes (um sorteio), igual no PS4.
+2. **Música sobreposta** (corrigida em A322, falta a confirmação dos jogadores): o controle de música do jogo lia,
+   sem trava, um contador que a thread de som zera e reconta a cada passada; lido no meio, dava 0, o controle
+   "esquecia" a música que ainda tocava, e nada mais a parava (nem a cena, nem a música seguinte). Reproduzido sempre
+   no console alargando essa janela; com a correção (`switch/source/som_contador.c`) não acontece mais. O caso do
+   loop e do final da área fechando juntos (POS05003L com POS05004E; POS40001L com POS40002E) deve ser o mesmo.
+   O "SCREAM Error: cause 11" dos logs antigos não é a causa: vem de um som do próprio jogo feito para tocar só às
+   vezes (um sorteio), igual no PS4.
 3. **Desempenho em cenas pesadas**: a maior parte do jogo segura 30 FPS; lutas na cidade de Olímpia ficam em 26–28 e
    cenas com muitos efeitos (a vista de Hades) caem para uns 20. Nas lutas o limite é a CPU da thread de GPU (gravar
    cada draw custa ~13–16 µs; medido com o `gpuperfil`), não a GPU. O próximo passo grande é dividir a gravação dos

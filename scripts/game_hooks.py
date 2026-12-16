@@ -14,6 +14,8 @@ import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "switch", "source", "game")
 
+DECL_CONTADOR = "uint8_t gow3_contador(uint64_t ctx); void gow3_contador_zera(uint64_t ctx); void gow3_contador_fim(uint64_t ctx); /* som_contador.c */"
+
 HOOKS = [
     {
         # A297 (GOW3rehooked d968dd5): the screen grabs of FUN_01196b50 size their copy as trunc(size * extent *
@@ -171,6 +173,50 @@ HOOKS = [
                "            r = (xv_u32)(xv_ld(X64_ADDR(R_r13 + 0x1d0ULL, 0x503fe), 4));\n"
                "        xv_st(X64_ADDR(R_r13 + 0x1ccULL, 0x503fe), (xv128)(r), 4);",
         "decl": "",
+    },
+    {
+        # A322 (2026-12-15): two music tracks at once. A sound context's count of live instances (+0x11d) is zeroed
+        # by the sound job at 0x1d8434 and counted again instance by instance; the game thread reads it with no lock
+        # (the music controller at 0xc8cf6 forgets a piece that is still playing when it reads that passing 0, and
+        # then nothing stops it). switch/source/som_contador.c keeps the count from before the zero in the context's
+        # padding byte +0x11f until the pass ends, and the readers below take the larger of the two.
+        "name": "contador de instancias: antes do zero (0x1d8434)",
+        "label": "L_0x1d8434:",
+        "old": "L_0x1d8434:\n    *(uint8_t*)(X64_ADDR(R_rbx + 0x11dULL, 0x1d8434)) = (uint8_t)(0x0ULL);",
+        "new": "L_0x1d8434:\n    /* gow3 hook (scripts/game_hooks.py): the count before its recount (som_contador.c) */\n"
+               "    gow3_contador_zera(R_rbx);\n"
+               "    *(uint8_t*)(X64_ADDR(R_rbx + 0x11dULL, 0x1d8434)) = (uint8_t)(0x0ULL);",
+        "decl": DECL_CONTADOR,
+    },
+    {
+        "name": "contador de instancias: fim da passada (0x1d94d6)",
+        "label": "L_0x1d94d6:",
+        "old": "L_0x1d94d6:\n    R_rax = (uint64_t)(*(uint64_t*)(X64_ADDR(R_r15, 0x1d94d6)));",
+        "new": "L_0x1d94d6:\n    /* gow3 hook (scripts/game_hooks.py): the recount is over (som_contador.c) */\n"
+               "    gow3_contador_fim(R_rbx);\n"
+               "    R_rax = (uint64_t)(*(uint64_t*)(X64_ADDR(R_r15, 0x1d94d6)));",
+        "decl": DECL_CONTADOR,
+    },
+    {
+        "name": "contador de instancias: controle de musica (0xc8cf6)",
+        "label": "L_0xc8cf6:",
+        "old": "uint8_t op1 = (uint8_t)(*(uint8_t*)(X64_ADDR(R_rax + 0x11dULL, 0xc8cf6)));",
+        "new": "uint8_t op1 = gow3_contador(R_rax); /* gow3 hook (scripts/game_hooks.py, som_contador.c) */",
+        "decl": DECL_CONTADOR,
+    },
+    {
+        "name": "contador de instancias: peca nova (0xc917f)",
+        "label": "L_0xc917f:",
+        "old": "uint8_t op1 = (uint8_t)(*(uint8_t*)(X64_ADDR(R_rdi + 0x11dULL, 0xc917f)));",
+        "new": "uint8_t op1 = gow3_contador(R_rdi); /* gow3 hook (scripts/game_hooks.py, som_contador.c) */",
+        "decl": DECL_CONTADOR,
+    },
+    {
+        "name": "contador de instancias: emissor em loop (0xde033)",
+        "label": "L_0xde033:",
+        "old": "R_rax = (R_rax & ~0xFFULL) | ((uint64_t)(uint8_t)(*(uint8_t*)(X64_ADDR(R_rdi + 0x11dULL, 0xde033))));",
+        "new": "R_rax = (R_rax & ~0xFFULL) | ((uint64_t)gow3_contador(R_rdi)); /* gow3 hook (scripts/game_hooks.py, som_contador.c) */",
+        "decl": DECL_CONTADOR,
     },
 ]
 

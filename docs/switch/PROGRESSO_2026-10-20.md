@@ -5458,3 +5458,27 @@ sessao compara.
 - O jogo novo gravou o AUTOSAVE; o do usuario ("Monte Olimpo" 0:13:22) foi devolvido do backup e conferido.
 - Scripts de teste do console recriados em out/teste_console/con.py (o scratchpad foi apagado pelo sistema, com os
   logs do dia; as conclusoes estao aqui).
+- A322 (duas musicas ao mesmo tempo; causa achada e corrigida). Cada contexto de som do jogo guarda em +0x11d quantas
+  instancias tem com som vivo. O job de som (f_0x1d8230, numa thread de trabalho, sob a trava do Scream) zera esse
+  contador em 0x1d8434 e reconta instancia por instancia (0x1d9451). A thread do jogo le o contador sem trava em tres
+  lugares: o controle de musica (f_0xc8ac0) a cada quadro em 0xc8cf6 (se le 0, "esquece" a peca: estado 0); a peca
+  nova em 0xc917f (so para a anterior se o contador for maior que 0); e o som de nado em loop em 0xde033. Lido no
+  meio da recontagem, o contador da um 0 que nunca foi verdade. Com a peca esquecida, a cena (f_0xca220, antes do
+  video do Poseidon) nao para a musica, so a pausa durante o video; depois dele a musica seguinte toca junto. A peca
+  nova do mesmo controle tambem nao para a esquecida, por isso acontece em varios pontos do jogo. No PS4 a janela e de
+  microssegundos; aqui a recontagem e mais lenta e a thread pode perder o nucleo no meio dela, por isso e de vez em
+  quando.
+- Prova no console (jogo novo, luta da Gaia ate o video do Poseidon): uma build de teste que segura a recontagem 4 ms
+  so nos contextos de musica fez o controle esquecer as 4 pecas segundos depois de comecarem (menu_loop, POS05005I,
+  POS05001L, POS05010L), e depois do video POS05001L e POS05010L foram lidas juntas (~550 KB cada a cada 10 s), igual
+  ao log do usuario. A mesma build com a correcao: o controle so solta a peca quando o contexto nao tem instancia, e
+  POS05001L tocou 440 s sem ser esquecida. Build publica sem a janela: no video POS05001L fecha e so POS05010L e lida
+  depois (543 KB a cada 10 s).
+- Correcao (switch/source/som_contador.c e 5 ganchos em scripts/game_hooks.py): antes do zero o contador e guardado no
+  byte de preenchimento +0x11f do contexto (nenhum codigo do jogo usa esse byte); no fim da passada (0x1d94d6) os dois
+  voltam a ser iguais; os tres leitores usam o maior dos dois. Fora da recontagem e o valor do proprio jogo; dentro
+  dela o leitor ve o valor de antes em vez do 0 falso.
+- Build: A322 49b1c40c (out/builds/A322_musica_contador_49b1c40c, gerada do repositorio, instalada). AUTOSAVE do
+  usuario devolvido do backup e conferido.
+- scripts/referencia.json: o "codigo" regravado com a A322 (44c5ae67...; os ganchos mudam o codigo gerado). Versao
+  0.1.4-alpha.
