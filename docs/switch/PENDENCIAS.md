@@ -52,10 +52,11 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
 14. PGO de novo.
 15. Cache DKSH comprimido com dicionário (~6x menor no SD).
 16. Nativos do módulo de ladrilhos: f_0x1fc7c0 feita (A324, +1,3 a +1,9% na luta de Olímpia); faltam f_0x1fcf30
-    (o laço que chama a f_0x1fc7c0, ~3% das threads do jogo) e f_0x1fcab0 (pouco tempo). Próximos pelo perfil da
-    A325: a família do culling (esferas contra planos, máscaras de bits: f_0x204e00, f_0x2050d0, f_0x205ac0,
-    f_0x20e130, f_0x20e910; ~5% das threads do jogo, na main e no worker) e f_0x1a6e70 / f_0x1a63e0 / f_0x2d6300 no
-    worker. A main é plana (61 funções fazem metade dela): nativos um a um rendem ~0,5–2% cada.
+    (o laço que chama a f_0x1fc7c0, ~3% das threads do jogo) e f_0x1fcab0 (pouco tempo). Culling por modelo:
+    f_0x204e00 e f_0x2050d0 (com a f_0x205ac0) feitas (A326, +1,2% na caverna com a main no limite, +2,2% na luta);
+    faltam o laço de esferas da f_0x20e910 (0x20f4a0..0x20f518, ~0,6% das threads do jogo; dá para trocar só o laço)
+    e a f_0x20e130 (o tempo dela é espera de memória: pouco a ganhar). Depois, f_0x1a6e70 / f_0x1a63e0 / f_0x2d6300
+    no worker. A main é plana (61 funções fazem metade dela): nativos um a um rendem ~0,5–2% cada.
 17. Degamma por view sRGB em vez de no shader, tirando o bit da especialização (reduz variantes; exige um cache novo).
 18. Do renut_nx_ultimate_base: geração de quadros LSFG no deko3d (custa GPU; seria uma opção desligada) e vídeos em
     H.265 (menos espaço no SD).

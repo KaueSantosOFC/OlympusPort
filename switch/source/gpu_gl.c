@@ -580,6 +580,11 @@ void gpu_remote_command(const char *line) {
         extern void gow3_set_ngrid(int mode); /* native_grid.c (A324) */
         gow3_set_ngrid(v);
         if (g_gow3_log_file) fprintf(g_gow3_log_file, "[CMD] ngrid %d (f_0x1fc7c0: 0 traduzida, 1 nativa, 2 as duas comparadas)\n", v);
+    } else if (sscanf(line, "ncull %d", &v) == 1) {
+        extern void gow3_set_ncull(int mode); /* native_cull.c (A326) */
+        gow3_set_ncull(v);
+        if (g_gow3_log_file)
+            fprintf(g_gow3_log_file, "[CMD] ncull %d (f_0x204e00 e f_0x2050d0: 0 traduzidas, 1 nativas, 2 as duas comparadas)\n", v);
     } else if (sscanf(line, "devolver %d", &v) == 1) {
         extern volatile int g_gow3_pool_trim; /* pool_trim.c (A276) */
         g_gow3_pool_trim = v != 0;

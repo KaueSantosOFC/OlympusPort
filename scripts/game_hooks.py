@@ -17,6 +17,11 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "switch", 
 DECL_GRID = ("typedef uint32_t gow3_v4 __attribute__((vector_size(16))); extern volatile int g_gow3_ngrid; "
              "uint64_t gow3_grid(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, gow3_v4, gow3_v4, gow3_v4, gow3_v4); "
              "void gow3_grid_ret(uint64_t, uint64_t); /* native_grid.c */")
+DECL_CULL = ("typedef struct { uint64_t done, rax; } gow3_ret2; extern volatile int g_gow3_ncull; "
+             "gow3_ret2 gow3_cull_ossos(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t); "
+             "void gow3_cull_ossos_ret(uint64_t, uint64_t); "
+             "gow3_ret2 gow3_cull_esferas(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t); "
+             "void gow3_cull_esferas_ret(uint64_t, uint64_t); /* native_cull.c */")
 DECL_ANIM = "struct X64Ctx; void gow3_anim_espera(struct X64Ctx *ctx, int onde); /* anim_espera.c */"
 
 DECL_CONTADOR = "uint8_t gow3_contador(uint64_t ctx); void gow3_contador_zera(uint64_t ctx); void gow3_contador_fim(uint64_t ctx); /* som_contador.c */"
@@ -138,6 +143,48 @@ HOOKS = [
         "new": "L_0x1fca97:\n    if (__builtin_expect(g_gow3_ngrid == 2, 0)) gow3_grid_ret(R_rsp, R_rax); /* gow3 hook: ngrid 2 */\n"
                "    ctx->rip = *(uint64_t*)R_rsp; R_rsp += 8;",
         "decl": DECL_GRID,
+    },
+    {
+        # A326: the per-model culling of f_0x2053a0, native (native_cull.c): the bone spheres
+        "name": "culling nativo: esferas dos ossos (0x204e00)",
+        "label": "L_0x204e00:",
+        "old": "L_0x204e00:\n    { uint64_t v = R_r14; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "new": "L_0x204e00:\n    /* gow3 hook (scripts/game_hooks.py): the native version (native_cull.c), out through the ret */\n"
+               "    if (g_gow3_ncull) {\n"
+               "        const gow3_ret2 gow3_c = gow3_cull_ossos(R_rdi, R_rsi, R_rdx, R_rcx, R_r8, R_r9, R_rax, R_rsp);\n"
+               "        if (gow3_c.done) { R_rax = gow3_c.rax; goto L_0x2050c8; }\n"
+               "    }\n"
+               "    { uint64_t v = R_r14; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "decl": DECL_CULL,
+    },
+    {
+        "name": "culling nativo: comparacao no ret (0x2050c8)",
+        "label": "L_0x2050c8:",
+        "old": "L_0x2050c8:\n    ctx->rip = *(uint64_t*)R_rsp; R_rsp += 8;",
+        "new": "L_0x2050c8:\n    if (__builtin_expect(g_gow3_ncull == 2, 0)) gow3_cull_ossos_ret(R_rsp, R_rax); /* gow3 hook: ncull 2 */\n"
+               "    ctx->rip = *(uint64_t*)R_rsp; R_rsp += 8;",
+        "decl": DECL_CULL,
+    },
+    {
+        # A326: the spheres against the model's volume and the global frustums (f_0x205ac0), and the pairs
+        "name": "culling nativo: esferas (0x2050d0)",
+        "label": "L_0x2050d0:",
+        "old": "L_0x2050d0:\n    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "new": "L_0x2050d0:\n    /* gow3 hook (scripts/game_hooks.py): the native version (native_cull.c), out through the ret */\n"
+               "    if (g_gow3_ncull) {\n"
+               "        const gow3_ret2 gow3_c = gow3_cull_esferas(IMG, R_rdi, R_rsi, R_rcx, R_r9, R_rax, R_rsp);\n"
+               "        if (gow3_c.done) { R_rax = gow3_c.rax; goto L_0x205386; }\n"
+               "    }\n"
+               "    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "decl": DECL_CULL,
+    },
+    {
+        "name": "culling nativo: comparacao no ret (0x205386)",
+        "label": "L_0x205386:",
+        "old": "L_0x205386:\n    ctx->rip = *(uint64_t*)R_rsp; R_rsp += 8;",
+        "new": "L_0x205386:\n    if (__builtin_expect(g_gow3_ncull == 2, 0)) gow3_cull_esferas_ret(R_rsp, R_rax); /* gow3 hook: ncull 2 */\n"
+               "    ctx->rip = *(uint64_t*)R_rsp; R_rsp += 8;",
+        "decl": DECL_CULL,
     },
     {
         # log 209, from GOW3rehooked (FillColorLattice): the colour LUT's 32 jobs of f_0x1e08c0 only

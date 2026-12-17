@@ -5576,3 +5576,35 @@ sessao compara.
 - Ainda na memoria: o codigo do NRO tambem fica em paginas de 4 KB (o hbloader mapeia o .text a partir de um ponto
   do heap alinhado a 4 KB); agrupar o codigo quente (PGO) e o caminho mais simples. O relogio da memoria ja esta no
   maximo de fabrica (1600 MHz).
+
+## 2026-12-17 — A326: culling por modelo nativo (f_0x204e00, f_0x2050d0 + f_0x205ac0)
+
+- O que fazem: a f_0x2053a0 chama as duas uma vez por modelo com esqueleto (na main e no worker). A f_0x204e00 monta
+  as esferas dos ossos: a posicao transformada pela matriz do osso, o raio escalado pelo maior comprimento de linha
+  da matriz (rsqrtps + um passo de Newton), e por grupo a esfera em volta dos ossos. A f_0x2050d0 testa as esferas
+  contra os seis planos do volume do modelo e, pela f_0x205ac0, contra os frustos globais (contador em 0x1a7f980,
+  0x60 bytes cada a partir de 0x1a7fa00, cinco planos); grava uma mascara de bits por esfera e outra por par de
+  esferas que se tocam. As tres somavam ~3,4% das amostras das threads do jogo no perfil da v0.1.5.
+- switch/source/native_cull.c: as mesmas operacoes de ponto flutuante na mesma ordem do x86 (sem FMA; o rsqrtps pelo
+  xv_rsqrt4 do tradutor; maxps/minps com os operandos como o x86 escolhe), quatro pistas por vez onde o x86 repete uma
+  cadeia escalar (os tres comprimentos de linha de um osso num vetor so, o raio do grupo quatro ossos por vez, quatro
+  esferas contra os planos, quatro esferas B por esfera A). As saidas antecipadas dos testes de plano so acontecem
+  quando as quatro pistas estao decididas (os planos nao tem efeito colateral). As matrizes dos ossos sao buscadas
+  antes do laco (prefetch: -1 us por chamada).
+- Ganchos (scripts/game_hooks.py): na entrada de cada funcao, a versao nativa e o "goto" do ret da propria funcao
+  (L_0x2050c8 / L_0x205386, com o rsp ainda no endereco de volta); no ret, a comparacao do modo 2. Comando ao vivo
+  "ncull 0|1|2" (0 traduzidas, 1 nativas, o padrao; 2 as duas, a nativa num buffer a parte, comparadas no ret: bytes
+  das mascaras e floats das esferas, dois NaN contando como iguais).
+- Teste fora do console: uma transcricao literal do x86 (instrucao por instrucao) contra o native_cull.c, 600000
+  casos aleatorios com NaN, +-0, infinitos e denormais: 0 diferencas, nos bits. O "ncull 2" tambem achou uma
+  diferenca plantada de proposito.
+- Console, save "Cidade de Olimpia": "ncull 2" com 0 divergencias em ~490 mil chamadas de cada funcao (caverna e
+  luta). Por chamada: f_0x204e00 5,1-5,6 us nativa contra 7,3-7,9 traduzida; f_0x2050d0 4,8-9,1 contra 13,6-23,3.
+  A/B na mesma sessao, alternando "ncull 0" e "ncull 1" a cada 40 s, parado na caverna sem limite de fps, bloom e
+  profundidade de campo desligados (a main limita): 50,67 -> 51,28 fps (+1,2%, 3 rodadas) e 50,48 -> 51,46 (+1,9%,
+  4 rodadas; o nativo acima em todas). Na luta automatica: 27,98 -> 28,59 e 27,85 -> 28,45 (+2,2% nas duas).
+  Sem crash. A primeira versao (escalar, uma esfera/osso por vez) dava o mesmo na caverna: o tempo da f_0x2050d0
+  com muitos frustos (26 em parte da luta) e o dos comprimentos dos ossos caiu com a vetorial.
+- Falta da familia: o laco de esferas da f_0x20e910 (0x20f4a0..0x20f518; da para trocar so o laco) e a f_0x20e130
+  (o tempo dela e espera de memoria, ponteiros encadeados: pouco a ganhar). scripts/referencia.json: o "codigo"
+  regravado (773cfb86...).
