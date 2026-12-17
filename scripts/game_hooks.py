@@ -22,6 +22,11 @@ DECL_CULL = ("typedef struct { uint64_t done, rax; } gow3_ret2; extern volatile 
              "void gow3_cull_ossos_ret(uint64_t, uint64_t); "
              "gow3_ret2 gow3_cull_esferas(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t); "
              "void gow3_cull_esferas_ret(uint64_t, uint64_t); /* native_cull.c */")
+DECL_LISTA = ("typedef struct { uint64_t done, r12, rax; } gow3_ret3; extern volatile int g_gow3_nlista; "
+              "gow3_ret3 gow3_conta_esferas(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, float, float, float, float, uint64_t, uint64_t); "
+              "void gow3_conta_esferas_ret(uint64_t, uint64_t); "
+              "gow3_ret3 gow3_lista_esferas(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, float, float, float, float); "
+              "void gow3_lista_esferas_ret(uint64_t, uint64_t); /* native_cull.c */")
 DECL_ANIM = "struct X64Ctx; void gow3_anim_espera(struct X64Ctx *ctx, int onde); /* anim_espera.c */"
 
 DECL_CONTADOR = "uint8_t gow3_contador(uint64_t ctx); void gow3_contador_zera(uint64_t ctx); void gow3_contador_fim(uint64_t ctx); /* som_contador.c */"
@@ -185,6 +190,60 @@ HOOKS = [
         "new": "L_0x205386:\n    if (__builtin_expect(g_gow3_ncull == 2, 0)) gow3_cull_esferas_ret(R_rsp, R_rax); /* gow3 hook: ncull 2 */\n"
                "    ctx->rip = *(uint64_t*)R_rsp; R_rsp += 8;",
         "decl": DECL_CULL,
+    },
+    {
+        # A327: f_0x20e910's count of the entries whose sphere touches the model's (native_cull.c)
+        "name": "lista nativa: contagem (0x2e2690)",
+        "label": "L_0x2e2690:",
+        "old": "L_0x2e2690:\n    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "new": "L_0x2e2690:\n    /* gow3 hook (scripts/game_hooks.py): the native version (native_cull.c), out through the ret */\n"
+               "    if (g_gow3_nlista) {\n"
+               "        const xv_u32 gow3_s = (xv_u32)(V0);\n"
+               "        const gow3_ret3 gow3_c = gow3_conta_esferas(R_rdi, R_rsi, R_rdx, R_rcx, R_r8, XV_f32(gow3_s)[0], XV_f32(gow3_s)[1],\n"
+               "                                                    XV_f32(gow3_s)[2], XV_f32(gow3_s)[3], R_rax, R_rsp);\n"
+               "        if (gow3_c.done) { R_rax = gow3_c.rax; goto L_0x2e28a9; }\n"
+               "    }\n"
+               "    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "decl": DECL_LISTA,
+    },
+    {
+        "name": "lista nativa: comparacao no ret (0x2e28a9)",
+        "label": "L_0x2e28a9:",
+        "old": "L_0x2e28a9:\n    ctx->rip = *(uint64_t*)R_rsp; R_rsp += 8;",
+        "new": "L_0x2e28a9:\n    if (__builtin_expect(g_gow3_nlista == 2, 0)) gow3_conta_esferas_ret(R_rsp, R_rax); /* gow3 hook: nlista 2 */\n"
+               "    ctx->rip = *(uint64_t*)R_rsp; R_rsp += 8;",
+        "decl": DECL_LISTA,
+    },
+    {
+        # A327: the loop at 0x20f4a0 that lists those entries; native up to the last iteration, which runs translated
+        "name": "lista nativa: laco (0x20f48a)",
+        "label": "L_0x20f48a:",
+        "old": "L_0x20f48a:\n    R_rdx = (uint64_t)(uint32_t)(*(uint32_t*)(X64_ADDR(R_r10 + 0x1acULL, 0x20f48a)));",
+        "new": "L_0x20f48a:\n    /* gow3 hook (scripts/game_hooks.py): entries [0, ecx - 1) native (native_cull.c), the last one translated */\n"
+               "    if (g_gow3_nlista) {\n"
+               "        const xv_u32 gow3_s = (xv_u32)(V3);\n"
+               "        const gow3_ret3 gow3_l = gow3_lista_esferas(R_rbp, R_rcx, R_r10, R_r13, R_rax, XV_f32(gow3_s)[0], XV_f32(gow3_s)[1],\n"
+               "                                                    XV_f32(gow3_s)[2], XV_f32(gow3_s)[3]);\n"
+               "        if (gow3_l.done) {\n"
+               "            const uint32_t gow3_last = (uint32_t)R_rcx - 1;\n"
+               "            R_rdx = (uint64_t)(uint32_t)(*(uint32_t*)(X64_ADDR(R_r10 + 0x1acULL, 0x20f48a)));\n"
+               "            R_rsi = (uint64_t)(*(uint64_t*)(X64_ADDR(R_rbp + 0xffffffffffffcfb0ULL, 0x20f491))) + (uint64_t)gow3_last * 0x50;\n"
+               "            R_rdi = gow3_last;\n"
+               "            R_r12 = gow3_l.r12;\n"
+               "            R_rax = gow3_l.rax;\n"
+               "            goto L_0x20f4a0;\n"
+               "        }\n"
+               "    }\n"
+               "    R_rdx = (uint64_t)(uint32_t)(*(uint32_t*)(X64_ADDR(R_r10 + 0x1acULL, 0x20f48a)));",
+        "decl": DECL_LISTA,
+    },
+    {
+        "name": "lista nativa: comparacao na saida do laco (0x20f51c)",
+        "label": "L_0x20f51c:",
+        "old": "L_0x20f51c:\n    *(uint32_t*)(X64_ADDR(R_rbp + 0xffffffffffffad90ULL, 0x20f51c)) = ((uint32_t)R_rax);",
+        "new": "L_0x20f51c:\n    if (__builtin_expect(g_gow3_nlista == 2, 0)) gow3_lista_esferas_ret(R_rbp, R_r12); /* gow3 hook: nlista 2 */\n"
+               "    *(uint32_t*)(X64_ADDR(R_rbp + 0xffffffffffffad90ULL, 0x20f51c)) = ((uint32_t)R_rax);",
+        "decl": DECL_LISTA,
     },
     {
         # log 209, from GOW3rehooked (FillColorLattice): the colour LUT's 32 jobs of f_0x1e08c0 only

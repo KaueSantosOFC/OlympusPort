@@ -23,7 +23,17 @@
    "ncull 2" on the console. The early exits of the plane tests are only taken when all four lanes are settled (the
    planes have no side effects). Console, save "Cidade de Olimpia": f_0x204e00 5.1-5.6 us per call against 7.3-7.9
    translated, f_0x2050d0 4.8-9.1 against 13.6-23.3; +1.2 and +1.9% fps in the cave with the main thread the limit,
-   +2.2% in the fight (two sessions, alternating "ncull 0" and "ncull 1"). */
+   +2.2% in the fight (two sessions, alternating "ncull 0" and "ncull 1").
+
+   A327, live_cmd "nlista 0|1|2": f_0x20e910 (per model, the lights or effects whose sphere touches the model's) walks
+   an array of 0x50-byte entries twice: f_0x2e2690 counts the matches (at most r8d), then the loop at 0x20f4a0 lists
+   them (at most 50, the rest at 0x20fc12). A match: the entry's sphere (at +0) and the model's touch (not
+   (s.w + e.w)^2 < |e - s|^2, the sum y + (z + x)), bit 24 of the dword at +0x30 equal to (flags & 4) != 0, the dword
+   at +0x34 sharing a bit with the mask, and f_0x2e2690's other flag tests. Both stalled on the entries' memory (the
+   samples on the loads of +0x30 / +0x34): here a tight loop with the entries prefetched ahead. The loop's last
+   iteration is left to the translated code, which then leaves the registers and xmm0-2 as the x86 code does.
+   Console (Olympia fight, 242 entries per call): 2.8 us per call native against ~4.5 translated, each; "nlista 2"
+   with 0 divergences in ~300000 calls; +0.4 to +0.9% fps in the cave with the main thread the limit. */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,8 +67,14 @@ static inline float fbits(uint32_t u) {
 }
 
 /* ---- statistics (1 call in 64 by the counter's low bits: nothing shared written by the others) ---- */
-enum { F_BONES, F_SPHERES, F_COUNT };
-static const char *const s_name[F_COUNT] = {"f_0x204e00 (esferas dos ossos)", "f_0x2050d0 (culling das esferas)"};
+enum { F_BONES, F_SPHERES, F_TALLY, F_LIST, F_COUNT };
+static const char *const s_name[F_COUNT] = {"f_0x204e00 (esferas dos ossos)", "f_0x2050d0 (culling das esferas)",
+                                            "f_0x2e2690 (conta as entradas que tocam o modelo)",
+                                            "f_0x20e910, laco 0x20f4a0 (lista as entradas)"};
+static const char *const s_items_name[F_COUNT] = {"grupos / ossos", "esferas A / B", "entradas / contadas", "entradas / na lista"};
+/* A327: f_0x2e2690 and f_0x20e910's loop; 0 translated, 1 native, 2 both compared */
+volatile int g_gow3_nlista = 1;
+void gow3_set_nlista(int mode) { g_gow3_nlista = mode < 0 ? 0 : mode > 2 ? 2 : mode; }
 static uint64_t s_calls[F_COUNT], s_items[F_COUNT], s_items2[F_COUNT], s_native_ticks[F_COUNT], s_orig_ticks[F_COUNT],
     s_orig_calls[F_COUNT], s_checked[F_COUNT], s_diff[F_COUNT], s_nan_only[F_COUNT], s_skipped[F_COUNT], s_since;
 static int s_logged_diffs;
@@ -74,10 +90,11 @@ static void report(void) {
         char line[512];
         const uint64_t c = s_calls[f];
         const int len = snprintf(line, sizeof(line),
-                                 "[NATIVO] %s, ncull %d: %llu chamadas medidas (ncull 1: 1 em 64), %.1f / %.1f por chamada (%s), nativo %.2f "
+                                 "[NATIVO] %s, %s %d: %llu chamadas medidas (modo 1: 1 em 64), %.1f / %.1f por chamada (%s), nativo %.2f "
                                  "us/chamada, traduzido %.2f us/chamada (%llu medidas); comparadas %llu, divergentes %llu, so no NaN %llu, puladas %llu\n",
-                                 s_name[f], g_gow3_ncull, (unsigned long long)c, c ? (double)s_items[f] / (double)c : 0.0,
-                                 c ? (double)s_items2[f] / (double)c : 0.0, f == F_BONES ? "grupos / ossos" : "esferas A / B",
+                                 s_name[f], f < F_TALLY ? "ncull" : "nlista", f < F_TALLY ? g_gow3_ncull : g_gow3_nlista,
+                                 (unsigned long long)c, c ? (double)s_items[f] / (double)c : 0.0,
+                                 c ? (double)s_items2[f] / (double)c : 0.0, s_items_name[f],
                                  c ? s_native_ticks[f] * us / (double)c : 0.0,
                                  s_orig_calls[f] ? s_orig_ticks[f] * us / (double)s_orig_calls[f] : 0.0,
                                  (unsigned long long)s_orig_calls[f], (unsigned long long)s_checked[f], (unsigned long long)s_diff[f],
@@ -89,9 +106,9 @@ static void report(void) {
 }
 
 /* whether this call is timed (and the 20 s report due); t0 its start */
-static int sampled(uint64_t *t0) {
+static int sampled_mode(uint64_t *t0, int mode) {
     *t0 = armGetSystemTick();
-    if (g_gow3_ncull == 1 && (*t0 & 63) != 0) return 0;
+    if (mode == 1 && (*t0 & 63) != 0) return 0;
     mutexLock(&s_stat_lock);
     if (*t0 - s_since > 19200000ULL * 20) {
         if (s_since) report();
@@ -100,6 +117,7 @@ static int sampled(uint64_t *t0) {
     mutexUnlock(&s_stat_lock);
     return 1;
 }
+static int sampled(uint64_t *t0) { return sampled_mode(t0, g_gow3_ncull); }
 
 static void count(int f, uint64_t t0, uint64_t items, uint64_t items2) {
     const uint64_t t1 = armGetSystemTick();
@@ -458,3 +476,122 @@ gow3_ret2 gow3_cull_esferas(uint64_t img, uint64_t n, uint64_t m, uint64_t volum
     return r;
 }
 void gow3_cull_esferas_ret(uint64_t rsp, uint64_t rax) { check_ret(F_SPHERES, rsp, rax); }
+
+/* ---- A327: f_0x2e2690 and f_0x20e910's loop at 0x20f4a0 ---- */
+
+typedef struct {
+    uint64_t done, r12, rax;
+} gow3_ret3;
+
+static inline uint32_t u32_at(const uint8_t *p) {
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+/* the entry's sphere touches s: vsubps/vmulps, the sum y + (z + x), against (s.w + e.w)^2 (a NaN touches) */
+static inline int touches(const uint8_t *e, float sx, float sy, float sz, float sw) {
+    float v[4];
+    memcpy(v, e, 16);
+    const float dx = v[0] - sx, dy = v[1] - sy, dz = v[2] - sz;
+    const float dist = dy * dy + (dz * dz + dx * dx);
+    const float rr = sw + v[3];
+    return !(rr * rr < dist);
+}
+
+#define ENTRY 0x50
+#define AHEAD 6 /* entries prefetched ahead (both lines of each) */
+
+/* f_0x2e2690: the matches, at most max (edi flags, esi mask, rdx entries, ecx count, r8d max, xmm0 the sphere) */
+static uint32_t tally_run(uint32_t flags, uint32_t mask, const uint8_t *e, uint32_t n, uint32_t max, float sx, float sy, float sz,
+                          float sw) {
+    const uint32_t want = (flags & 4) != 0;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < n; i++, e += ENTRY) {
+        __builtin_prefetch(e + AHEAD * ENTRY), __builtin_prefetch(e + AHEAD * ENTRY + 0x40);
+        if (!touches(e, sx, sy, sz, sw)) continue;
+        const uint32_t f30 = u32_at(e + 0x30);
+        if ((f30 >> 24 & 1) != want || !(u32_at(e + 0x34) & mask)) continue;
+        if ((flags & 0x20) && (f30 & 0xc)) continue;
+        if (flags & 8) {
+            if (!(flags & 0x10) && (f30 & 0x10)) continue;
+        } else if (!(f30 & 0x10) || !(flags & 0x10)) {
+            continue;
+        }
+        if (count == max) return max;
+        count++;
+    }
+    return count;
+}
+
+/* the loop at 0x20f4a0 over entries [0, n): into list (at most 50: returns 51 when a 51st matches, the x86 code then
+   going to 0x20fc12); *rax as the loop leaves it (al the last flag test, eax the last slot stored) */
+static uint32_t list_run(const uint8_t *base, uint32_t n, uint32_t mask, uint32_t want, uint64_t *list, uint64_t *rax, float sx,
+                         float sy, float sz, float sw) {
+    uint32_t count = 0;
+    const uint8_t *e = base;
+    for (uint32_t i = 0; i < n; i++, e += ENTRY) {
+        __builtin_prefetch(e + AHEAD * ENTRY), __builtin_prefetch(e + AHEAD * ENTRY + 0x40);
+        if (!touches(e, sx, sy, sz, sw)) continue;
+        const uint32_t al = (e[0x33] & 1) ^ want;
+        *rax = (*rax & ~0xffull) | al;
+        if (al || !(u32_at(e + 0x34) & mask)) continue;
+        if (count == 50) return 51;
+        *rax = count;
+        list[count++] = (uint64_t)(uintptr_t)e;
+    }
+    return count;
+}
+
+gow3_ret3 gow3_conta_esferas(uint64_t rdi, uint64_t rsi, uint64_t rdx, uint64_t rcx, uint64_t r8, float sx, float sy, float sz, float sw,
+                             uint64_t rax, uint64_t rsp) {
+    gow3_ret3 r = {0, 0, rax};
+    const int mode = g_gow3_nlista;
+    if (!mode) return r;
+    const uint8_t *e = (const uint8_t *)(uintptr_t)rdx;
+    const uint32_t n = (uint32_t)rcx;
+    uint64_t t0;
+    const int timed = sampled_mode(&t0, mode);
+    const uint32_t res = tally_run((uint32_t)rdi, (uint32_t)rsi, e, n, (uint32_t)r8, sx, sy, sz, sw);
+    if (mode == 2) {
+        uint8_t *mine = (uint8_t *)malloc(1);
+        if (!mine) return r;
+        check_add(F_TALLY, rsp, t0, res, NULL, 0, NULL, 0, mine, n, res);
+        return r;
+    }
+    r.done = 1, r.rax = res;
+    if (timed) count(F_TALLY, t0, n, res);
+    return r;
+}
+void gow3_conta_esferas_ret(uint64_t rsp, uint64_t rax) { check_ret(F_TALLY, rsp, rax); }
+
+/* at 0x20f48a (ecx != 0, eax 0, r12d 0): entries [0, n - 1) here, then the translated loop from its last iteration
+   (rsi, edi, r12d, eax, edx as the loop has them there); keyed by rbp in mode 2 */
+gow3_ret3 gow3_lista_esferas(uint64_t rbp, uint64_t rcx, uint64_t r10, uint64_t r13, uint64_t rax, float sx, float sy, float sz,
+                             float sw) {
+    gow3_ret3 r = {0, 0, rax};
+    const int mode = g_gow3_nlista;
+    const uint32_t n = (uint32_t)rcx;
+    if (!mode || !n) return r;
+    const uint8_t *base = (const uint8_t *)(uintptr_t)*(const uint64_t *)(uintptr_t)(rbp - 0x3050);
+    const uint32_t mask = *(const uint32_t *)(uintptr_t)(r10 + 0x1ac), want = (uint32_t)r13 != 0;
+    uint64_t *list = (uint64_t *)(uintptr_t)(rbp - 0x5180);
+    uint64_t t0;
+    const int timed = sampled_mode(&t0, mode);
+    if (mode == 2) { /* all n entries into a scratch list, compared with the translated one at 0x20f51c */
+        uint8_t *mine = (uint8_t *)malloc(51 * 8);
+        if (!mine) return r;
+        uint64_t a = rax;
+        uint32_t c = list_run(base, n, mask, want, (uint64_t *)mine, &a, sx, sy, sz, sw);
+        if (c > 50) c = 50; /* 0x20fc12: r12d 50 */
+        check_add(F_LIST, rbp, t0, c, (uint8_t *)list, c * 8, NULL, 0, mine, n, c);
+        return r;
+    }
+    uint64_t a = rax;
+    const uint32_t c = list_run(base, n - 1, mask, want, list, &a, sx, sy, sz, sw);
+    if (c > 50) return r; /* more than 50: the translated loop from the start (the same slots written again) */
+    r.done = 1, r.r12 = c, r.rax = a;
+    if (timed) count(F_LIST, t0, n, c);
+    return r;
+}
+void gow3_lista_esferas_ret(uint64_t rbp, uint64_t r12) { check_ret(F_LIST, rbp, (uint32_t)r12); }

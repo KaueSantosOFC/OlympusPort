@@ -5608,3 +5608,31 @@ sessao compara.
 - Falta da familia: o laco de esferas da f_0x20e910 (0x20f4a0..0x20f518; da para trocar so o laco) e a f_0x20e130
   (o tempo dela e espera de memoria, ponteiros encadeados: pouco a ganhar). scripts/referencia.json: o "codigo"
   regravado (773cfb86...).
+
+## 2026-12-17 — A327: a lista de entradas da f_0x20e910 nativa (f_0x2e2690 + o laco 0x20f4a0)
+
+- A f_0x20e910 (por modelo, chamada em 0x1bfcee) percorre duas vezes um vetor de entradas de 0x50 bytes (luzes ou
+  efeitos; 242 por chamada na luta de Olimpia): a f_0x2e2690 conta as que tocam a esfera do modelo (no maximo r8d,
+  50 aqui), depois o laco em 0x20f4a0 junta os ponteiros delas (no maximo 50; a 51a vai para 0x20fc12). Uma entrada
+  conta quando a esfera dela (em +0) toca a do modelo (nao (s.w + e.w)^2 < |e - s|^2, a soma y + (z + x)), o bit 24
+  do dword em +0x30 e igual a (flags & 4) != 0 e o dword em +0x34 tem um bit da mascara (a f_0x2e2690 tem mais dois
+  testes de flag, conforme edi). As duas somavam ~1,5% das amostras do jogo, paradas nas leituras de +0x30/+0x34.
+- switch/source/native_cull.c: um laco enxuto com as entradas buscadas 6 a frente (prefetch das duas linhas). A
+  f_0x2e2690 inteira (gancho na entrada, "goto" do ret, como na A326). O laco da f_0x20e910: gancho em 0x20f48a
+  (todo endereco do guest tem rotulo no codigo traduzido) que faz as entradas [0, n - 1) e entra no laco traduzido
+  na ultima iteracao, com rsi, edi, r12d, eax e edx como o laco os tem ali: a ultima iteracao deixa rbx e
+  xmm0-2 como o x86 deixa. Mais de 50 na lista: o laco traduzido refaz tudo (os mesmos ponteiros gravados de novo).
+  O xmm1 que a f_0x2e2690 traduzida devolve nao e lido pelo chamador antes de ser escrito.
+- Comando ao vivo "nlista 0|1|2" (0 traduzidos, 1 nativos, o padrao; 2 os dois, comparados no ret da f_0x2e2690 e
+  em 0x20f51c, a saida do laco).
+- Fora do console: transcricao literal do x86 (as tres variantes da f_0x2e2690 e o laco, do jeito que o gancho
+  roda: n - 1 nativas + a ultima pela referencia, contra a referencia inteira, comparando r12, rax, rbx, rsi, edi
+  e a lista; listas de mais de 50 incluidas), ~600000 casos: 0 diferencas; as duas diferencas plantadas no modo 2
+  foram achadas.
+- Console, save "Cidade de Olimpia": "nlista 2" com 0 divergencias em ~300 mil chamadas de cada uma. Por chamada,
+  2,8 us nativa contra ~4,5 traduzida, cada uma. Caverna com a main no limite, A/B na mesma sessao a cada 40 s:
+  51,37 -> 51,85 fps (+0,9%, o nativo acima nas 4 rodadas); numa segunda sessao (ordem invertida) 51,49 -> 51,43 na
+  media, com uma janela de 47,9 (um engasgo) no lado nativo: sem ela 51,70 (+0,4%), mediana 51,4 -> 51,8. Na luta
+  28,76 -> 28,33, dentro do ruido dela (janelas de 26,2 a 30,2 fps na mesma sessao). Ganho pequeno, mas o trabalho
+  por chamada cai ~35% e os resultados sao os mesmos. Sem crash. scripts/referencia.json: o "codigo" regravado
+  (e4e97c8a...).
