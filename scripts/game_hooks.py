@@ -14,6 +14,9 @@ import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "switch", "source", "game")
 
+DECL_GRID = ("typedef uint32_t gow3_v4 __attribute__((vector_size(16))); extern volatile int g_gow3_ngrid; "
+             "uint64_t gow3_grid(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, gow3_v4, gow3_v4, gow3_v4, gow3_v4); "
+             "void gow3_grid_ret(uint64_t, uint64_t); /* native_grid.c */")
 DECL_ANIM = "struct X64Ctx; void gow3_anim_espera(struct X64Ctx *ctx, int onde); /* anim_espera.c */"
 
 DECL_CONTADOR = "uint8_t gow3_contador(uint64_t ctx); void gow3_contador_zera(uint64_t ctx); void gow3_contador_fim(uint64_t ctx); /* som_contador.c */"
@@ -111,6 +114,30 @@ HOOKS = [
                "    if (g_gow3_ntiles && gow3_tiles(ctx)) return;\n"
                "    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
         "decl": "struct X64Ctx; extern volatile int g_gow3_ntiles; int gow3_tiles(struct X64Ctx *ctx); /* native_tiles.c */",
+    },
+    {
+        # A324: f_0x1fc7c0 (an object against a block of grid cells, sibling of f_0x1fbbc0) native: only the set bits
+        # of the visibility mask, a row at a time, with the same float operations; it gets the promoted registers (no
+        # ctx: the function stays promoted for live_calls) and returns through the function's own ret.
+        # live_cmd "ngrid 0|1|2"
+        "name": "grade nativa (0x1fc7c0)",
+        "label": "L_0x1fc7c0:",
+        "old": "L_0x1fc7c0:\n    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "new": "L_0x1fc7c0:\n    /* gow3 hook (scripts/game_hooks.py): the native version (native_grid.c), out through the ret */\n"
+               "    if (g_gow3_ngrid) {\n"
+               "        const uint64_t gow3_g = gow3_grid(R_rdi, R_rsi, R_rdx, R_rcx, R_r8, R_rsp, V0, V1, V2, V3);\n"
+               "        if (gow3_g & 2) { R_rax = gow3_g & 1; goto L_0x1fca97; }\n"
+               "    }\n"
+               "    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "decl": DECL_GRID,
+    },
+    {
+        "name": "grade nativa: comparacao no ret (0x1fca97)",
+        "label": "L_0x1fca97:",
+        "old": "L_0x1fca97:\n    ctx->rip = *(uint64_t*)R_rsp; R_rsp += 8;",
+        "new": "L_0x1fca97:\n    if (__builtin_expect(g_gow3_ngrid == 2, 0)) gow3_grid_ret(R_rsp, R_rax); /* gow3 hook: ngrid 2 */\n"
+               "    ctx->rip = *(uint64_t*)R_rsp; R_rsp += 8;",
+        "decl": DECL_GRID,
     },
     {
         # log 209, from GOW3rehooked (FillColorLattice): the colour LUT's 32 jobs of f_0x1e08c0 only

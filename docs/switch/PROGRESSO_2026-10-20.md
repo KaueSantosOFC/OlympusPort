@@ -5513,3 +5513,32 @@ sessao compara.
 - Build: A323 19b842b0 (out/builds/A323_tecido_espera_19b842b0, gerada do repositorio, instalada). AUTOSAVE do
   usuario devolvido do backup e conferido.
 - scripts/referencia.json: o "codigo" regravado com a A323 (13cff0c6...). Versao 0.1.5-alpha.
+
+## 2026-12-17 — A324: desempenho, f_0x1fc7c0 nativa (modulo de ladrilhos)
+
+- Base da v0.1.5 (save "Cidade de Olimpia", luta na borda da praca, limite de 30 fps): 26,8 fps; quadro ~37 ms com a
+  main rodando ~30 ms, pronta sem host ~5 ms e bloqueada ~1,4 ms; thread de GPU ~33 ms no envio (draws ~31 ms por
+  quadro, ~2150 draws); nucleos 0-2 em 87-95%. Nas threads do jogo: f_0x1fc7c0 3,1% e f_0x1fcf30 2,9% (workers),
+  snd_stream_reader_thread ~15% de um nucleo, brbDriver ~32%.
+- f_0x1fc7c0 (irma da f_0x1fbbc0 da A267, chamada pela f_0x1fcf30): um objeto contra um bloco de celulas da grade
+  (x0, y0, z0 e a extensao, 5 bits cada). Para cada celula com o bit ligado na mascara de visibilidade, a caixa do
+  objeto cortada pela caixa da celula; se nao ficar vazia, cortada pelos limites da celula, ela alarga a caixa
+  acumulada da celula. O laco traduzido anda bit a bit: ~60% do tempo nos saltos de bit desligado (desvio mal previsto).
+- switch/source/native_grid.c: os bits de cada linha de uma vez (no maximo 32 em 5 bytes, os mesmos bytes que o laco
+  traduzido le), so as celulas ligadas, com as mesmas operacoes de float (maxps/minps como o tradutor, sem FMA).
+  Gancho na entrada (scripts/game_hooks.py) com os registradores promovidos e sem ctx: a funcao continua promovida para
+  o live_calls (o chamador nao passa a sincronizar tudo) e volta pelo proprio ret. live_cmd "ngrid 0|1|2" (2: as duas,
+  as celulas comparadas no ret). Teste no PC contra uma leitura literal do x86 (com NaN, +-0 e inf): 200 mil casos
+  iguais.
+- Console: "ngrid 2" comparou ~4,3 milhoes de chamadas, 0 divergentes. ~2000 chamadas por quadro; nativa ~0,3-0,5 us,
+  traduzida ~0,6-0,7 us por chamada (o que sobra e falta de cache nas caixas). A/B na mesma sessao: 26,81 x 26,32 fps
+  (+1,9%) com o limite de 30 e 29,49 x 29,12 (+1,3%) sem limite. A estatistica mede 1 chamada em 64 (por um hash do
+  bloco): contadores escritos por dois nucleos a cada chamada custavam.
+- Tentado e descartado: dormir mais nos lacos de espera do jogo (post_np_activity 100 us -> 1 ms, snd_stream_reader
+  5 -> 10 ms) piorou o fps nas duas rodadas (30,06 x 29,53 com limite, 31,75 x 30,51 sem); tirar essas threads do host 0
+  ("hosts ... 6") nao mudou nada (31,57 x 31,70).
+- Thread de GPU (perfil por linha): plano, quase so falta de cache; o maior ponto proprio e a tabela das faixas ja
+  enviadas no quadro (UploadShared, 1 MB, 2,9%). A instrumentacao das fases custa ~0,7%. O mixer (brbDriver) e a
+  thread de streams tambem sao limitados por memoria (a primeira leitura de cada voz e de cada slot).
+- Build publica 0af6887b (out/builds/A324_publico_0af6887b) testada na luta (imagem normal, sem crash, a grade nativa
+  ligada). scripts/referencia.json: o "codigo" regravado (b0cd91a5...).

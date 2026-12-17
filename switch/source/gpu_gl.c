@@ -576,6 +576,10 @@ void gpu_remote_command(const char *line) {
         extern void gow3_set_ntiles(int mode); /* native_tiles.c (A267) */
         gow3_set_ntiles(v);
         if (g_gow3_log_file) fprintf(g_gow3_log_file, "[CMD] ntiles %d (f_0x1fbbc0: 0 traduzida, 1 nativa, 2 as duas comparadas)\n", v);
+    } else if (sscanf(line, "ngrid %d", &v) == 1) {
+        extern void gow3_set_ngrid(int mode); /* native_grid.c (A324) */
+        gow3_set_ngrid(v);
+        if (g_gow3_log_file) fprintf(g_gow3_log_file, "[CMD] ngrid %d (f_0x1fc7c0: 0 traduzida, 1 nativa, 2 as duas comparadas)\n", v);
     } else if (sscanf(line, "devolver %d", &v) == 1) {
         extern volatile int g_gow3_pool_trim; /* pool_trim.c (A276) */
         g_gow3_pool_trim = v != 0;

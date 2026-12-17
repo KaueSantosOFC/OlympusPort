@@ -51,7 +51,8 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
 13. Divisão do lock do HLE (item 4 do plano de CPU).
 14. PGO de novo.
 15. Cache DKSH comprimido com dicionário (~6x menor no SD).
-16. Nativos f_0x1fcab0 / f_0x1fc7c0.
+16. Nativos do módulo de ladrilhos: f_0x1fc7c0 feita (A324, +1,3 a +1,9% na luta de Olímpia); faltam f_0x1fcf30
+    (o laço que chama a f_0x1fc7c0, ~3% das threads do jogo) e f_0x1fcab0 (pouco tempo).
 17. Degamma por view sRGB em vez de no shader, tirando o bit da especialização (reduz variantes; exige um cache novo).
 18. Do renut_nx_ultimate_base: geração de quadros LSFG no deko3d (custa GPU; seria uma opção desligada) e vídeos em
     H.265 (menos espaço no SD).
