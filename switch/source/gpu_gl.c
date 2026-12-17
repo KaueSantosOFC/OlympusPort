@@ -585,6 +585,16 @@ void gpu_remote_command(const char *line) {
         gow3_set_nlista(v);
         if (g_gow3_log_file)
             fprintf(g_gow3_log_file, "[CMD] nlista %d (f_0x2e2690 e o laco 0x20f4a0: 0 traduzidos, 1 nativos, 2 os dois comparados)\n", v);
+    } else if (sscanf(line, "impfast %d", &v) == 1) {
+        extern void gow3_set_impfast(int mode); /* x64ctx.c (A328) */
+        gow3_set_impfast(v);
+        if (g_gow3_log_file)
+            fprintf(g_gow3_log_file, "[CMD] impfast %d (imports sem a trava: 0 pelo caminho lento, 1 pelo caminho rapido)\n", v);
+    } else if (sscanf(line, "nmarca %d", &v) == 1) {
+        extern void gow3_set_nmarca(int mode); /* native_cull.c (A329) */
+        gow3_set_nmarca(v);
+        if (g_gow3_log_file)
+            fprintf(g_gow3_log_file, "[CMD] nmarca %d (f_0x1c4690: 0 traduzida, 1 nativa, 2 as duas comparadas)\n", v);
     } else if (sscanf(line, "ncull %d", &v) == 1) {
         extern void gow3_set_ncull(int mode); /* native_cull.c (A326) */
         gow3_set_ncull(v);

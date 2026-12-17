@@ -3046,6 +3046,93 @@ static __attribute__((noinline)) void x64_dispatch_slow(X64Ctx *ctx, uint64_t ta
  * pointer to the table's entry and two loads behind it (the table is ~0.5 MB: its entries miss the L1) */
 static uint64_t s_dispatch_cache[DISPATCH_CACHE];
 
+/* A328: the imports that run without the HLE lock (memcpy/memset, _FSin, the mutexes, the Gnm shader setters...) are
+ * ~1 million calls a second in fights, and each went through the slow path: calls into hle.c and pcrt_bridge.c, the
+ * range checks, the chain of import_idx tests (memset is the 30th) and the quiet-libc list. Each import is classed on
+ * its first call with the slow path's own tests, in its order: a fast one then does only what the slow path would (the
+ * RVA history, the sampled call count, the preemption tick, the handler and the return). One function pointer per
+ * import: a single load, and threads never see half a classification. Console (Olympia), "impfast 1" against 0 in the
+ * same session: 52.01 against 51.74 fps in the cave (four rounds of five), 28.90 against 27.44 in the fight. */
+int g_gow3_impfast = 1;
+static HleFn s_imp_fast[X64_MAX_IMPORTS]; /* NULL: not classed yet */
+
+void gow3_set_impfast(int mode) { g_gow3_impfast = mode; }
+
+static uint64_t imp_slow(X64Ctx *ctx) { (void)ctx; return 0; } /* marker only, never called */
+
+/* the slow path's chain branches, unchanged */
+static uint64_t imp_memcpy(X64Ctx *ctx) {
+    if (ctx->rdi && ctx->rsi && ctx->rdx)
+        memcpy((void*)(uintptr_t)ctx->rdi, (const void*)(uintptr_t)ctx->rsi, (size_t)ctx->rdx);
+    return ctx->rdi;
+}
+static uint64_t imp_memmove(X64Ctx *ctx) {
+    if (ctx->rdi && ctx->rsi && ctx->rdx)
+        memmove((void*)(uintptr_t)ctx->rdi, (const void*)(uintptr_t)ctx->rsi, (size_t)ctx->rdx);
+    return ctx->rdi;
+}
+static uint64_t imp_memset(X64Ctx *ctx) {
+    if (ctx->rdi && ctx->rdx) memset((void*)(uintptr_t)ctx->rdi, (int)ctx->rsi, (size_t)ctx->rdx);
+    return ctx->rdi;
+}
+
+static uint64_t imp_strlen(X64Ctx *ctx) { return ctx->rdi ? (uint64_t)strlen((const char*)(uintptr_t)ctx->rdi) : 0; }
+static uint64_t imp_strcmp(X64Ctx *ctx) {
+    return (ctx->rdi && ctx->rsi) ? (uint64_t)(int64_t)strcmp((const char*)(uintptr_t)ctx->rdi, (const char*)(uintptr_t)ctx->rsi) : 0;
+}
+static uint64_t imp_strncmp(X64Ctx *ctx) {
+    return (ctx->rdi && ctx->rsi) ? (uint64_t)(int64_t)strncmp((const char*)(uintptr_t)ctx->rdi, (const char*)(uintptr_t)ctx->rsi,
+                                                              (size_t)ctx->rdx) : 0;
+}
+static uint64_t imp_acosf(X64Ctx *ctx) { ctx->vec[0].f32[0] = acosf(ctx->vec[0].f32[0]); return 0; }
+static uint64_t imp_asinf(X64Ctx *ctx) { ctx->vec[0].f32[0] = asinf(ctx->vec[0].f32[0]); return 0; }
+static uint64_t imp_atanf(X64Ctx *ctx) { ctx->vec[0].f32[0] = atanf(ctx->vec[0].f32[0]); return 0; }
+static uint64_t imp_expf(X64Ctx *ctx) { ctx->vec[0].f32[0] = expf(ctx->vec[0].f32[0]); return 0; }
+static uint64_t imp_atan2f(X64Ctx *ctx) { ctx->vec[0].f32[0] = atan2f(ctx->vec[0].f32[0], ctx->vec[1].f32[0]); return 0; }
+static uint64_t imp_read_tsc(X64Ctx *ctx) { (void)ctx; return armGetSystemTick(); }
+static uint64_t imp_tsc_freq(X64Ctx *ctx) { (void)ctx; return armGetSystemTickFreq(); }
+
+static __attribute__((noinline)) HleFn imp_classify(uint64_t idx) {
+    HleFn fn = imp_slow;
+    /* x64_dispatch: the lock unless redirected or pure; slow path: redirect, memory release, HLE function, PC runtime
+     * (never libc or libkernel), the chain (each index below in a branch of its own there) */
+    if (!g_import_redirect[idx] && hle_import_is_pure(idx) && !mem_release_kind(idx)) {
+        const char *name = hle_import_name(idx);
+        HleFn hle = hle_lookup(idx);
+        if (hle) fn = hle;
+        else if (name && (strstr(name, "#libc") || strstr(name, "#libSceLibcInternal") || strstr(name, "#libkernel"))) {
+            if (idx == 21 || idx == 348) fn = imp_memcpy;
+            else if (idx == 25) fn = imp_memmove;
+            else if (idx == 29 || idx == 349) fn = imp_memset;
+            else if (idx == 20) fn = imp_strlen;
+            else if (idx == 38) fn = imp_strcmp;
+            else if (idx == 32) fn = imp_strncmp;
+            else if (idx == 28) fn = imp_acosf;
+            else if (idx == 42) fn = imp_asinf;
+            else if (idx == 35) fn = imp_atanf;
+            else if (idx == 44) fn = imp_expf;
+            else if (idx == 46) fn = imp_atan2f;
+            else if (idx == 49) fn = imp_read_tsc;
+            else if (idx == 50) fn = imp_tsc_freq;
+        }
+    }
+    __atomic_store_n(&s_imp_fast[idx], fn, __ATOMIC_RELAXED);
+    return fn;
+}
+
+static inline void imp_call(X64Ctx *ctx, uint64_t target_addr, uint64_t idx, HleFn fn) {
+    ctx->rva_hist[ctx->rva_idx++ & 31] =
+        ctx->image_base && target_addr >= ctx->image_base ? target_addr - ctx->image_base : target_addr;
+    if (!(ctx->rva_idx & 7)) g_import_calls[idx] += 8;
+    if (__builtin_expect((++ctx->preempt_tick & 0x3FF) == 0, 0)) hle_thread_preempt();
+    const uint64_t ret_val = fn(ctx);
+    if (ctx->rsp >= ctx->stack_bottom && ctx->rsp + 8 <= ctx->stack_top) {
+        ctx->rip = *(uint64_t*)ctx->rsp;
+        ctx->rsp += 8;
+        ctx->rax = ret_val;
+    }
+}
+
 void x64_dispatch(X64Ctx *ctx, uint64_t target_addr) {
 #ifndef X64_STRICT_MEM
     uint64_t rva = ctx->image_base && target_addr >= ctx->image_base ? target_addr - ctx->image_base : target_addr;
@@ -3087,6 +3174,14 @@ void x64_dispatch(X64Ctx *ctx, uint64_t target_addr) {
         uint64_t r = ctx->image_base && target_addr >= ctx->image_base ? target_addr - ctx->image_base : target_addr;
         if (r >= 0x2e9c90ULL && r <= 0x2eae40ULL && !((r - 0x2e9c90ULL) & 0xf)) idx = (r - 0x2e9c90ULL) >> 4;
         else if (r >= 0x1b50000ULL && r < 0x1c30000ULL) idx = X64_MAX_IMPORTS; /* libc module */
+    }
+    if (idx < X64_MAX_IMPORTS && g_gow3_impfast) {
+        HleFn fast = __atomic_load_n(&s_imp_fast[idx], __ATOMIC_RELAXED);
+        if (__builtin_expect(!fast, 0)) fast = imp_classify(idx);
+        if (fast != imp_slow && !g_import_redirect[idx]) {
+            imp_call(ctx, target_addr, idx, fast);
+            return;
+        }
     }
     bool locked = idx != UINT64_MAX && !(idx < X64_MAX_IMPORTS && (g_import_redirect[idx] || hle_import_is_pure(idx)));
     if (locked) {

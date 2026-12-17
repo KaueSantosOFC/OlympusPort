@@ -27,6 +27,9 @@ DECL_LISTA = ("typedef struct { uint64_t done, r12, rax; } gow3_ret3; extern vol
               "void gow3_conta_esferas_ret(uint64_t, uint64_t); "
               "gow3_ret3 gow3_lista_esferas(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, float, float, float, float); "
               "void gow3_lista_esferas_ret(uint64_t, uint64_t); /* native_cull.c */")
+DECL_MARCA = ("typedef struct { uint64_t done, rax; } gow3_ret2; extern volatile int g_gow3_nmarca; "
+              "gow3_ret2 gow3_marca_esferas(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, float, float, float, float, uint64_t, uint64_t); "
+              "void gow3_marca_esferas_ret(uint64_t, uint64_t); /* native_cull.c */")
 DECL_ANIM = "struct X64Ctx; void gow3_anim_espera(struct X64Ctx *ctx, int onde); /* anim_espera.c */"
 
 DECL_CONTADOR = "uint8_t gow3_contador(uint64_t ctx); void gow3_contador_zera(uint64_t ctx); void gow3_contador_fim(uint64_t ctx); /* som_contador.c */"
@@ -244,6 +247,29 @@ HOOKS = [
         "new": "L_0x20f51c:\n    if (__builtin_expect(g_gow3_nlista == 2, 0)) gow3_lista_esferas_ret(R_rbp, R_r12); /* gow3 hook: nlista 2 */\n"
                "    *(uint32_t*)(X64_ADDR(R_rbp + 0xffffffffffffad90ULL, 0x20f51c)) = ((uint32_t)R_rax);",
         "decl": DECL_LISTA,
+    },
+    {
+        # A329: f_0x1c4860's marking of the entries that touch each sphere (native_cull.c)
+        "name": "marca nativa (0x1c4690)",
+        "label": "L_0x1c4690:",
+        "old": "L_0x1c4690:\n    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "new": "L_0x1c4690:\n    /* gow3 hook (scripts/game_hooks.py): the native version (native_cull.c), out through the ret */\n"
+               "    if (g_gow3_nmarca) {\n"
+               "        const xv_u32 gow3_s = (xv_u32)(V0);\n"
+               "        const gow3_ret2 gow3_m = gow3_marca_esferas(R_rdi, R_rsi, R_rdx, R_rcx, R_r8, R_r9, XV_f32(gow3_s)[0], XV_f32(gow3_s)[1],\n"
+               "                                                    XV_f32(gow3_s)[2], XV_f32(gow3_s)[3], R_rax, R_rsp);\n"
+               "        if (gow3_m.done) { R_rax = gow3_m.rax; goto L_0x1c485a; }\n"
+               "    }\n"
+               "    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "decl": DECL_MARCA,
+    },
+    {
+        "name": "marca nativa: comparacao no ret (0x1c485a)",
+        "label": "L_0x1c485a:",
+        "old": "L_0x1c485a:\n    ctx->rip = *(uint64_t*)R_rsp; R_rsp += 8;",
+        "new": "L_0x1c485a:\n    if (__builtin_expect(g_gow3_nmarca == 2, 0)) gow3_marca_esferas_ret(R_rsp, R_rax); /* gow3 hook: nmarca 2 */\n"
+               "    ctx->rip = *(uint64_t*)R_rsp; R_rsp += 8;",
+        "decl": DECL_MARCA,
     },
     {
         # log 209, from GOW3rehooked (FillColorLattice): the colour LUT's 32 jobs of f_0x1e08c0 only

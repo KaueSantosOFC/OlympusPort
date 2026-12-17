@@ -5636,3 +5636,44 @@ sessao compara.
   28,76 -> 28,33, dentro do ruido dela (janelas de 26,2 a 30,2 fps na mesma sessao). Ganho pequeno, mas o trabalho
   por chamada cai ~35% e os resultados sao os mesmos. Sem crash. scripts/referencia.json: o "codigo" regravado
   (e4e97c8a...).
+
+## 2026-12-17 — A328: os imports sem a trava por um caminho rapido no despacho
+
+- Na luta de Olimpia os imports que rodam sem a trava do HLE passam de 1 milhao de chamadas por segundo: _FSin
+  (~290 mil/s), memset (~200 mil/s), memcpy (~140 mil/s), os mutexes do kernel (~70 mil/s cada), tres funcoes do
+  Gnm (40-60 mil/s), strlen, strcmp, acosf, sceKernelReadTsc. Cada chamada passava pelo caminho lento do despacho:
+  hle_import_is_pure e hle_lookup (hle.c), hle_pc_call (pcrt_bridge.c), os testes de faixa, a cadeia de testes
+  "import_idx == N" (o memset e o 30o) e a lista de libc "quieta" no fim. No perfil: ~2,4% das amostras do main,
+  ~3% dos workers, ~12% da thread de leitura de som.
+- switch/source/x64ctx.c: cada import e classificado na primeira chamada com os testes do caminho lento, na mesma
+  ordem (redirecionado, puro, devolucao de memoria, funcao HLE, runtime de PC, a cadeia). Os rapidos ficam numa
+  tabela de ponteiros de funcao (uma carga por chamada; uma thread nunca ve meia classificacao) e fazem so o que o
+  caminho lento faria: o historico de RVAs, a contagem amostrada, o tique de preempcao, a funcao e o retorno. Os
+  ramos da cadeia de memcpy, memmove, memset, strlen, strcmp, strncmp, acosf, asinf, atanf, expf, atan2f e dos dois
+  do TSC foram copiados como estao.
+- Comando ao vivo "impfast 0|1" (1, o padrao; 0 tudo pelo caminho lento).
+- Console, save "Cidade de Olimpia", A/B na mesma sessao: caverna 51,74 -> 52,01 fps (+0,5%, 4 de 5 rodadas); luta
+  (o A/B do proprio jogo, alternando no mesmo trecho) 27,44 -> 28,90 (+5,3%). Sem crash. A segunda leva de ramos
+  (de strlen em diante) rodou ~20 min na caverna sem problema.
+- Nota: o contador de imports do watchdog e amostrado pelo indice do historico de RVAs (1 em 8): numa thread presa
+  num laco curto e periodico ele pode pegar sempre, ou nunca, o mesmo import. Para taxas exatas, a conta da trava.
+
+## 2026-12-17 — A329: a f_0x1c4690 nativa (marca as entradas que tocam cada esfera)
+
+- A f_0x1c4860 (main) chama a f_0x1c4690 uma vez por esfera. Ela percorre o mesmo tipo de entrada de 0x50 bytes da
+  A327 (242 por chamada na luta) e marca, num vetor de bytes, as ainda nao marcadas que passam nos testes de flag
+  (bit 24 de +0x30 igual a (flags & 4) != 0, a mascara em +0x34; nenhum teste quando o dword em +0x30 e 0xffff) e
+  tocam a esfera (|e - s|^2 <= (e.w + s.w)^2, a soma y + (z + x): aqui um NaN nao toca), juntando os ponteiros numa
+  lista (no maximo r8d, 0x200). O unico chamador passa as flags (u32[obj+0xcc] >> 16 & 4) | 0x18. ~1,8% das
+  amostras do main.
+- switch/source/native_cull.c (mark_run): o laco enxuto da A327, com as entradas buscadas a frente. Gancho na entrada
+  e "goto" do ret, como na A326 (scripts/game_hooks.py). O xmm1 que a versao traduzida devolve nao e lido pelo
+  chamador antes de ser escrito.
+- Comando ao vivo "nmarca 0|1|2" (0 traduzida, 1 nativa, o padrao; 2 as duas, comparadas no ret: o vetor de
+  marcas, a lista e o eax).
+- Fora do console: transcricao literal do x86, 400000 casos (raios NaN, listas cheias, entradas ja marcadas, 0xffff,
+  as duas variantes de flags): 0 diferencas; a diferenca plantada no modo 2 foi achada.
+- Console, save "Cidade de Olimpia": "nmarca 2" com 0 divergencias em ~123 mil chamadas. Por chamada, 2,96 us nativa
+  contra 4,04 traduzida. Caverna com a main no limite, A/B a cada 40 s: 51,83 -> 52,35 fps (+1,0%, 4 de 5 rodadas).
+  Na luta o A/B do jogo deu 28,76 -> 27,97, dentro do ruido dela (a mudanca so tira trabalho do main). Sem crash.
+  scripts/referencia.json: o "codigo" regravado (15e3f792...).
