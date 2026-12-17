@@ -25,8 +25,12 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
 4. **Shaders sem o cache do [Y]**: cada efeito novo trava um pouco na primeira vez que aparece. Com o cache, o contrato
    de variantes prevê ~99% dos programas; o resto (formato do stream de algumas malhas, modos mistos de passe) ainda
    compila durante o jogo.
-5. **Crash na sequência do medo do Kratos** (perto do fim do jogo)
-   ([issue #4](https://github.com/KaueSantosOFC/OlympusPort/issues/4)): esperando o log e o save.
+5. **Crash na sequência do medo do Kratos** (corrigido em A323, v0.1.5-alpha; falta a confirmação do jogador)
+   ([issue #4](https://github.com/KaueSantosOFC/OlympusPort/issues/4)): o tecido dos personagens é simulado num job
+   das threads de trabalho que o jogo dispara e só espera mais tarde no quadro. Quando um objeto com tecido era
+   destruído antes de o job rodar (no PS4 ele começa em microssegundos; aqui espera na fila até ~1,5 ms), o job lia o
+   tecido já liberado: na Pandora o jogo fechava sempre, e em outros pontos aparecia como crash no alocador. Agora
+   destruir um objeto ou um tecido espera os jobs de tecido pendentes.
 
 ## Médio
 

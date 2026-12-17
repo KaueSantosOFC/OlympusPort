@@ -14,6 +14,8 @@ import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "switch", "source", "game")
 
+DECL_ANIM = "struct X64Ctx; void gow3_anim_espera(struct X64Ctx *ctx, int onde); /* anim_espera.c */"
+
 DECL_CONTADOR = "uint8_t gow3_contador(uint64_t ctx); void gow3_contador_zera(uint64_t ctx); void gow3_contador_fim(uint64_t ctx); /* som_contador.c */"
 
 HOOKS = [
@@ -217,6 +219,35 @@ HOOKS = [
         "old": "R_rax = (R_rax & ~0xFFULL) | ((uint64_t)(uint8_t)(*(uint8_t*)(X64_ADDR(R_rdi + 0x11dULL, 0xde033))));",
         "new": "R_rax = (R_rax & ~0xFFULL) | ((uint64_t)gow3_contador(R_rdi)); /* gow3 hook (scripts/game_hooks.py, som_contador.c) */",
         "decl": DECL_CONTADOR,
+    },
+    {
+        # A323 (issue #4): the cloth jobs of the "Anim" group end before an object, a cloth or a cloth's simulation goes
+        # (a job that starts late read a freed cloth: the crash at Pandora in Kratos' psyche); see anim_espera.c
+        "name": "tecido: jobs esperados ao destruir um objeto (0x17fba8)",
+        "label": "L_0x17fba8:",
+        "old": "L_0x17fba8:\n    R_rax = (uint64_t)(*(uint64_t*)(X64_ADDR(R_rbx + 0x188ULL, 0x17fba8)));",
+        "new": "L_0x17fba8:\n    /* gow3 hook (scripts/game_hooks.py): the cloth jobs end before the object goes (anim_espera.c) */\n"
+               "    ctx->rsp = R_rsp; gow3_anim_espera(ctx, 1);\n"
+               "    R_rax = (uint64_t)(*(uint64_t*)(X64_ADDR(R_rbx + 0x188ULL, 0x17fba8)));",
+        "decl": DECL_ANIM,
+    },
+    {
+        "name": "tecido: jobs esperados ao destruir o tecido (0x148ca0)",
+        "label": "L_0x148ca0:",
+        "old": "L_0x148ca0:\n    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "new": "L_0x148ca0:\n    /* gow3 hook (scripts/game_hooks.py): the cloth jobs end before the cloth is freed (anim_espera.c) */\n"
+               "    ctx->rsp = R_rsp; gow3_anim_espera(ctx, 2);\n"
+               "    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "decl": DECL_ANIM,
+    },
+    {
+        "name": "tecido: jobs esperados ao reiniciar o tecido (0x148c90)",
+        "label": "L_0x148c90:",
+        "old": "L_0x148c90:\n    ctx->rdi = (uint64_t)(*(uint64_t*)(X64_ADDR(ctx->rdi + 0x90ULL, 0x148c90)));",
+        "new": "L_0x148c90:\n    /* gow3 hook (scripts/game_hooks.py): the cloth jobs end before its simulation is reset (anim_espera.c) */\n"
+               "    gow3_anim_espera(ctx, 3);\n"
+               "    ctx->rdi = (uint64_t)(*(uint64_t*)(X64_ADDR(ctx->rdi + 0x90ULL, 0x148c90)));",
+        "decl": DECL_ANIM,
     },
 ]
 

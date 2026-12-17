@@ -5482,3 +5482,34 @@ sessao compara.
   usuario devolvido do backup e conferido.
 - scripts/referencia.json: o "codigo" regravado com a A322 (44c5ae67...; os ganchos mudam o codigo gerado). Versao
   0.1.4-alpha.
+
+## 2026-12-17 — A323: o crash na sequencia do medo do Kratos (issue #4) era o job do tecido depois do objeto destruido
+
+- Issue #4: o jogador mandou o log, o crash.txt, o AUTOSAVE ("The Labyrinth", Espartano) e um video. Com o save dele o
+  crash se repete aqui: o Kratos anda ate a Pandora caida ao lado do braseiro e, na fala "Kratos, nas trevas a chama da
+  esperanca nos libertara", o jogo fecha com erro. Mesma assinatura do crash.txt dele (v0.1.3-alpha): escrita no
+  endereco 0x114 dentro de f_0x1e40a0 (simulacao do tecido), chamada pelo job f_0x2c46b0. O crash.txt dele tem tambem
+  crashes no alocador (f_0x18dc60, chamado de f_0x17f4c0) com floats no lugar de ponteiros (0x7fc000007fc00000, dois
+  NaN); aqui eles aparecem tambem, as vezes ja ao carregar o save.
+- Causa: o componente de tecido (SCR_cloth, tabela em 0x466240) dispara a cada quadro, sem esperar, um job do grupo
+  "Anim" (f_0x2c46b0; contador do grupo em 0x4661fc, anel de 64 entradas em 0x465df8) que simula o tecido e escreve as
+  juntas nas matrizes do modelo. A thread do jogo so espera o grupo em 0x1ea80b, mais tarde no quadro. Destruir um
+  objeto (f_0x17fb60), o tecido dele (f_0x148ca0, que libera o tecido e a simulacao) ou reiniciar um tecido
+  (f_0x148c90) nao espera. No PS4 o job comeca microssegundos depois de disparado; aqui as threads de trabalho dividem
+  tres nucleos e o job espera na fila de 100 a 430 us em media, ate ~1,5 ms. Uma build de teste registrou um tecido
+  destruido 160 us depois de o job dele ser disparado, com o job ainda na fila, e o crash do alocador logo depois. O
+  job le o tecido ja liberado e escreve as matrizes onde aquela memoria agora aponta: no endereco 0x114 (o crash da
+  Pandora) ou, com o ponteiro ainda mapeado, floats por cima dos ponteiros do heap (o crash do alocador).
+- Correcao (switch/source/anim_espera.c e 3 ganchos em scripts/game_hooks.py): nos tres pontos o grupo "Anim" e
+  esperado antes, como o proprio jogo faz em 0x1ea80b (gira ate o contador zerar, cedendo o nucleo como f_0x1a5e30).
+  Sem job pendente e uma leitura. So o tecido usa esse grupo (o contador so e lido em 0x148810, 0x148c07 e 0x148e88).
+  Cada espera com job pendente vai ao log, ate 20 linhas ("[ANIM] N job(s) de tecido pendente(s) ao destruir um
+  objeto: esperou X us").
+- Teste no console com o save do jogador. Sem a correcao, as 3 rodadas cairam: uma na Pandora e duas ao carregar. Com
+  a correcao, o save carrega e o jogo passa pela cena das lembrancas (o pai, a mulher e a filha) e pela Pandora: o
+  espirito dela acende o braseiro, o Kratos pega a lanterna e segue. Na Pandora o log mostra "3 job(s) de tecido
+  pendente(s) ao destruir um objeto: esperou 5546 us", logo antes de o jogo carregar R_I_Light (a luz da Pandora): o
+  ponto exato do crash. As outras esperas foram de 11 a 30 us.
+- Build: A323 19b842b0 (out/builds/A323_tecido_espera_19b842b0, gerada do repositorio, instalada). AUTOSAVE do
+  usuario devolvido do backup e conferido.
+- scripts/referencia.json: o "codigo" regravado com a A323 (13cff0c6...). Versao 0.1.5-alpha.
