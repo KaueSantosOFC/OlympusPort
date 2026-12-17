@@ -5542,3 +5542,37 @@ sessao compara.
   thread de streams tambem sao limitados por memoria (a primeira leitura de cada voz e de cada slot).
 - Build publica 0af6887b (out/builds/A324_publico_0af6887b) testada na luta (imagem normal, sem crash, a grade nativa
   ligada). scripts/referencia.json: o "codigo" regravado (b0cd91a5...).
+
+## 2026-12-17 — A325: memoria do jogo em paginas de 2 MB (+3,8% com a CPU no limite)
+
+- lazy_mem mapeava cada chunk de 2 MB da memoria do jogo (as reservas sob demanda: arena, regiao proxima, pool da GPU,
+  ~1,2 GB numa luta) a partir de um memalign(0x1000, 2 MB) do heap. Com o bloco do heap alinhado so a 4 KB, o kernel
+  so consegue mapear o alias em paginas de 4 KB; o TLB do A57 (1024 entradas) cobre entao 4 MB, e cada falta de TLB
+  custa uma leitura da tabela de paginas (muitas vezes fora do cache).
+- Medida no console (switch/source/tlb_teste.c, na partida quando existe sdmc:/switch/gow3/tlb_teste; 64 MB, ponteiro
+  seguido em ordem aleatoria): linhas ao acaso 170 ns por acesso com os blocos de hoje, 138 ns com blocos alinhados a
+  2 MB; uma linha por pagina de 4 KB (os dados cabem no L2) 61 ns contra 16 ns (37 contra 12 em 16 MB). O heap lido
+  direto da a mesma coisa que os blocos alinhados: o heap ja esta em blocos grandes, e o alias herda isso quando o
+  bloco comeca alinhado.
+- Correcao (lazy_mem.c, src_alloc/src_free): os chunks saem de superblocos de 32 MB alinhados a 2 MB (memalign(2 MB,
+  32 MB): no maximo um buraco de 2 MB por superbloco, devolvido ao heap pelo proprio memalign; um a um, cada chunk
+  deixaria um buraco de ~2 MB por causa do cabecalho do malloc). Sem espaco para um superbloco: um chunk alinhado
+  avulso, depois o caminho antigo. Um superbloco todo devolvido (lazy_mem_give_back) volta ao heap.
+  sdmc:/switch/gow3/mem_blocos_4k volta ao caminho antigo. Relatorio "[MEM] blocos do heap atras dos chunks".
+- Console, save "Cidade de Olimpia" parado na caverna, sem limite de fps, bloom e profundidade de campo desligados
+  (a main limita: 19,4 ms rodando num quadro de 20,6; quase sem espera), ABBA em sessoes separadas: 4 KB 48,54 e
+  47,98 fps (mediana 48,9 nas duas), 2 MB 50,41 e 50,39 (mediana 50,8 e 50,7): +3,8%. Main rodando 19,37/19,40 ms ->
+  18,73/18,73 ms por quadro. Com bloom e DoF (a GPU limita a ~43 fps) o fps nao muda, mas a main cai de 19,77/19,49
+  para 18,91/18,61 ms. A luta automatica varia demais entre sessoes (26,7 a 32,8 fps sem limite) para medir isso;
+  o A/B na mesma sessao nao da (o mapeamento e feito quando o chunk e tocado).
+- Efeitos colaterais: blocos de memoria do kernel no processo 2094 -> 1540 (heap 1398 -> 844; a A276d desconfiava do
+  slab de blocos do kernel), heap livre 1091 -> 1084 MB, 6 MB livres nos superblocos. Build publica beb5c00a
+  (out/builds/A325_publico_beb5c00a) testada: 50,71 fps na mesma caverna, sem crash.
+- Levantamento de nativos pelo perfil da v0.1.5 (luta): nas threads do jogo a main e plana (61 funcoes traduzidas
+  fazem metade das amostras dela). Candidatas: a familia do culling (f_0x204e00, f_0x2050d0, f_0x205ac0, f_0x20e130,
+  f_0x20e910: esferas contra os planos dos frustos, mascaras de bits; ~5% das amostras do jogo, na main e no worker),
+  f_0x1fcf30 (o laco da grade), f_0x1a6e70, f_0x1a63e0, f_0x2d6300 (worker). A IntroLoaderThread passa a luta num
+  laco esperando o contador de flips (0x185510 -> f_0x1a1500), ~5% de um nucleo.
+- Ainda na memoria: o codigo do NRO tambem fica em paginas de 4 KB (o hbloader mapeia o .text a partir de um ponto
+  do heap alinhado a 4 KB); agrupar o codigo quente (PGO) e o caminho mais simples. O relogio da memoria ja esta no
+  maximo de fabrica (1600 MHz).

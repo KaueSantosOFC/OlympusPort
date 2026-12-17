@@ -21,7 +21,7 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
 3. **Desempenho em cenas pesadas**: a maior parte do jogo segura 30 FPS; lutas na cidade de Olímpia ficam em 26–28 e
    cenas com muitos efeitos (a vista de Hades) caem para uns 20. Nas lutas o limite é a CPU da thread de GPU (gravar
    cada draw custa ~13–16 µs; medido com o `gpuperfil`), não a GPU. O próximo passo grande é dividir a gravação dos
-   draws entre threads.
+   draws entre threads. A325 (memória do jogo em páginas de 2 MB) deu +3,8% numa cena parada limitada pela CPU.
 4. **Shaders sem o cache do [Y]**: cada efeito novo trava um pouco na primeira vez que aparece. Com o cache, o contrato
    de variantes prevê ~99% dos programas; o resto (formato do stream de algumas malhas, modos mistos de passe) ainda
    compila durante o jogo.
@@ -52,12 +52,20 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
 14. PGO de novo.
 15. Cache DKSH comprimido com dicionário (~6x menor no SD).
 16. Nativos do módulo de ladrilhos: f_0x1fc7c0 feita (A324, +1,3 a +1,9% na luta de Olímpia); faltam f_0x1fcf30
-    (o laço que chama a f_0x1fc7c0, ~3% das threads do jogo) e f_0x1fcab0 (pouco tempo).
+    (o laço que chama a f_0x1fc7c0, ~3% das threads do jogo) e f_0x1fcab0 (pouco tempo). Próximos pelo perfil da
+    A325: a família do culling (esferas contra planos, máscaras de bits: f_0x204e00, f_0x2050d0, f_0x205ac0,
+    f_0x20e130, f_0x20e910; ~5% das threads do jogo, na main e no worker) e f_0x1a6e70 / f_0x1a63e0 / f_0x2d6300 no
+    worker. A main é plana (61 funções fazem metade dela): nativos um a um rendem ~0,5–2% cada.
 17. Degamma por view sRGB em vez de no shader, tirando o bit da especialização (reduz variantes; exige um cache novo).
 18. Do renut_nx_ultimate_base: geração de quadros LSFG no deko3d (custa GPU; seria uma opção desligada) e vídeos em
     H.265 (menos espaço no SD).
 19. Arredondamento da lente de Hera (portado do GOW3rehooked): em todas as versões publicadas, e o save da issue #2
     (no Skorpius) já passou do jardim de Hera; provavelmente funciona, falta ver no console.
+20. Código do NRO em páginas grandes: o hbloader mapeia o .text (~36 MB) a partir do heap só alinhado a 4 KB, então
+    o código também anda em páginas de 4 KB (o mesmo problema que a A325 resolveu nos dados). Agrupar o código quente
+    (PGO, item 14, ou uma ordem de seções pelo perfil) reduz as páginas tocadas por quadro.
+21. IntroLoaderThread esperando o contador de flips em laço (0x185510 -> f_0x1a1500, ~5% de um núcleo nas lutas):
+    trocar por uma espera de verdade. Medir antes: alongar esperas de outras threads do jogo piorou o fps (A324).
 
 ## Resolvido desde a lista de 11/12
 

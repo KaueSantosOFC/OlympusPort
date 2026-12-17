@@ -740,6 +740,7 @@ int main(int argc, char* argv[]) {
         }
     }
     lazy_mem_selftest();
+    { extern void gow3_tlb_teste(void); gow3_tlb_teste(); } /* A325: medida do TLB com sdmc:/switch/gow3/tlb_teste (tlb_teste.c) */
 
     /* Candidate search paths for the game dump */
     const char *candidates[] = {

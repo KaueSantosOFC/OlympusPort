@@ -244,6 +244,73 @@ static volatile uint32_t s_fail_rc, s_fail_why;
 static void (*s_came_back_cb)(uint64_t addr, uint64_t pc);
 void lazy_mem_on_came_back(void (*cb)(uint64_t addr, uint64_t pc)) { s_came_back_cb = cb; }
 
+/* A325 (2026-12-17): the heap blocks behind the chunks, 2 MB aligned. A chunk from memalign(0x1000, 2 MB) starts at any
+ * 4 KB of a 2 MB block of the heap, and the kernel can then map its alias only with 4 KB pages: the ~1.2 GB the game
+ * uses were all 4 KB pages, and the A57's TLB (1024 entries) covers 4 MB of them. Aligned, the alias is one 2 MB block
+ * (the heap's own mapping is: same speed read in place). Pointer chase over 64 MB at start-up (tlb_teste.c): 172 ns per
+ * random line from 4 KB aligned blocks, 138 ns from 2 MB aligned ones. memalign(2 MB, 2 MB) one at a time would leave
+ * a ~2 MB hole before each (the heap's 16-byte header comes first), so they are carved from 32 MB superblocks (at most
+ * one 2 MB hole each, given back to the heap by memalign); a superblock all given back (lazy_mem_give_back) goes back to
+ * the heap. Without room for one: a single aligned block, then the old 4 KB aligned one.
+ * sdmc:/switch/gow3/mem_blocos_4k: the old way only. */
+#define SB_CHUNKS 16
+#define SB_MAX 192
+typedef struct {
+    uint8_t *base;
+    uint32_t used; /* slots in use, one bit each */
+} Super;
+static Super s_super[SB_MAX];
+static int s_super_count;
+static bool s_align_on = true;
+static uint64_t s_src_super, s_src_single, s_src_4k; /* chunks mapped from each kind of block */
+
+/* under s_lock */
+static void *src_alloc(void) {
+    if (s_align_on) {
+        for (int i = 0; i < s_super_count; i++) {
+            const uint32_t free_slots = ~s_super[i].used & ((1u << SB_CHUNKS) - 1);
+            if (!free_slots) continue;
+            const int k = __builtin_ctz(free_slots);
+            s_super[i].used |= 1u << k;
+            s_src_super++;
+            return s_super[i].base + (size_t)k * CHUNK;
+        }
+        if (s_super_count < SB_MAX) {
+            uint8_t *b = memalign(CHUNK, (size_t)SB_CHUNKS * CHUNK);
+            if (b) {
+                s_super[s_super_count].base = b;
+                s_super[s_super_count].used = 1;
+                s_super_count++;
+                s_src_super++;
+                return b;
+            }
+        }
+        void *one = memalign(CHUNK, CHUNK);
+        if (one) {
+            s_src_single++;
+            return one;
+        }
+    }
+    void *p = memalign(0x1000, CHUNK);
+    if (p) s_src_4k++;
+    return p;
+}
+
+/* under s_lock */
+static void src_free(void *p) {
+    for (int i = 0; i < s_super_count; i++) {
+        const uintptr_t off = (uintptr_t)p - (uintptr_t)s_super[i].base;
+        if (off >= (size_t)SB_CHUNKS * CHUNK) continue;
+        s_super[i].used &= ~(1u << (off / CHUNK));
+        if (!s_super[i].used) {
+            free(s_super[i].base);
+            s_super[i] = s_super[--s_super_count];
+        }
+        return;
+    }
+    free(p);
+}
+
 /* Maps the chunk holding `addr`; false when it is outside every region or memory ran out. `pc`: the faulting
  * instruction (0: a range committed before a kernel access) */
 static bool commit(uintptr_t addr, uint64_t pc) {
@@ -254,7 +321,7 @@ static bool commit(uintptr_t addr, uint64_t pc) {
         mutexLock(&s_lock);
         bool ok = true;
         if (!g->mapped[chunk]) {
-            void *src = memalign(0x1000, CHUNK);
+            void *src = src_alloc();
             ok = src != NULL;
             if (!ok) s_fail_why = 1, s_fail_rc = 0;
             if (ok) {
@@ -285,7 +352,7 @@ static bool commit(uintptr_t addr, uint64_t pc) {
                         if (s_came_back_cb) s_came_back_cb(dst, pc);
                     }
                 } else {
-                    free(src);
+                    src_free(src);
                 }
             }
             if (!ok) {
@@ -329,7 +396,7 @@ int lazy_mem_give_back(uint64_t start, uint64_t end, int max) {
                             (unsigned long long)dst, rc, r, g->code ? ", codigo" : "");
                 break;
             }
-            free(g->src[c]);
+            src_free(g->src[c]);
             g->src[c] = NULL;
             g->mapped[c] = 0;
             g->back[c] = 1;
@@ -460,6 +527,14 @@ void lazy_mem_report_regions(FILE *out) {
             (unsigned long long)(zero_total * (CHUNK >> 20)), (unsigned long long)(s_given_back * (CHUNK >> 20)),
             (unsigned long long)s_give_backs, (unsigned long long)(s_came_back * (CHUNK >> 20)), (unsigned long long)s_fail_count,
             blocks, heap_blocks, code_blocks, armTicksToNs(armGetSystemTick() - t0) / 1e6);
+    mutexLock(&s_lock);
+    uint32_t free_slots = 0;
+    for (int i = 0; i < s_super_count; i++) free_slots += SB_CHUNKS - (uint32_t)__builtin_popcount(s_super[i].used);
+    fprintf(out, "[MEM] blocos do heap atras dos chunks (A325): %s; %llu de superblocos de 32 MB (%d, %u MB livres neles), "
+                 "%llu avulsos alinhados a 2 MB, %llu alinhados so a 4 KB\n",
+            s_align_on ? "alinhados a 2 MB" : "alinhados a 4 KB (mem_blocos_4k)", (unsigned long long)s_src_super, s_super_count,
+            free_slots * (CHUNK >> 20), (unsigned long long)s_src_single, (unsigned long long)s_src_4k);
+    mutexUnlock(&s_lock);
 }
 
 void lazy_mem_report_init(void) {
@@ -511,6 +586,8 @@ int lazy_mem_handle_fault(uint32_t desc, KernelExceptionInfo *info) {
 /* At start-up: one chunk reserved on demand and written, so the log shows whether faults are
  * handled on this system before the game depends on it */
 void lazy_mem_selftest(void) {
+    FILE *old_way = fopen("sdmc:/switch/gow3/mem_blocos_4k", "rb");
+    if (old_way) fclose(old_way), s_align_on = false;
     volatile uint32_t *p = (volatile uint32_t *)lazy_mem_reserve(CHUNK);
     if (!p) return;
     p[16] = 0x12345678;
