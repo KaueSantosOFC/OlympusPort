@@ -5677,3 +5677,50 @@ sessao compara.
   contra 4,04 traduzida. Caverna com a main no limite, A/B a cada 40 s: 51,83 -> 52,35 fps (+1,0%, 4 de 5 rodadas).
   Na luta o A/B do jogo deu 28,76 -> 27,97, dentro do ruido dela (a mudanca so tira trabalho do main). Sem crash.
   scripts/referencia.json: o "codigo" regravado (15e3f792...).
+
+## 2026-12-19 — A330/A331: o host ocioso acordado sem segurar a trava do HLE
+
+- Um host sem thread para rodar esperava numa condvar presa a trava do HLE (s_lock). No Horizon, sinalizar uma condvar
+  faz o kernel entregar o mutex a thread acordada (no unlock de quem sinalizou) antes de ela voltar a rodar: a trava
+  fica com um host que ainda esta acordando, e o host 1 ainda espera o nucleo 1 atras da thread de GPU (0x2B contra
+  0x2C dos hosts). O main, que sinaliza os semaforos dos jobs, esperava essa volta inteira na hle_lock seguinte.
+- Como se achou: o post_np_activity do jogo dorme usleep(100) num laco (~3500 vezes por segundo). Um teste que alongou
+  esse sono para 2 ms custou 6% na caverna, e o [ETAPAS] mostrou o main rodando o mesmo tempo (18,1 contra 18,4 ms por
+  quadro) e esperando mais na trava (1,7 contra 0,5 ms por quadro, quase tudo nos sinais de semaforo do sistema de
+  jobs). Com os sonos curtos os hosts acordavam quase sempre pelo prazo, e o timeout pega a trava com o host ja rodando.
+- A330: cada host espera na sua condvar; a thread que fica pronta acorda um host ocioso que pode roda-la (o fixo dela;
+  senao o de numero maior, o 0 por ultimo), e um host que troca de thread com a anterior ainda pronta acorda outro para
+  ela. Sozinha nao mudou nada: a espera continuava numa condvar.
+- A331 (switch/source/hle_thread.c): o host ocioso espera numa palavra propria (svcWaitForAddress) com a trava solta e
+  so a pega quando ja roda. Com o sono de 2 ms: 52,90 fps contra 49,15 com a condvar (todas as janelas).
+- Comandos ao vivo "hkick 0|1|2" (2, o padrao; 1 a A330; 0 o jeito antigo) e "tspin <us>" (giro numa trava disputada
+  antes de dormir no kernel; 0, o padrao).
+- Console, save "Cidade de Olimpia", A/B na mesma sessao: caverna com a main no limite 52,15 -> 52,89 fps (+1,4%, as 4
+  rodadas; espera do main na trava 0,5 -> 0,3 ms por quadro); luta (o A/B do jogo) 28,51 -> 29,64 (+4,0%; o main
+  "pronto sem host" 6,0 -> 5,3 ms por quadro) numa sessao e 28,87 -> 28,98 (+0,4%) noutra, com a build publica. Sem
+  crash. "tspin 5": +0,8% com o modo antigo; com o 2, 52,77 -> 53,33 sem uma janela de solavanco (+1,0%, as 4
+  rodadas; medianas 52,9 -> 53,3). Fica desligado por padrao ate um teste na luta.
+
+## 2026-12-19 — A332: opcao de vibracao (issue #6)
+
+- O jogo nao tem opcao de vibracao nos menus dele (Opcoes > Controles e Configuracoes de jogo, conferido no console).
+  O menu do port (+ e - juntos) ganhou "Vibracao" na aba Jogo: desligada, os pedidos do jogo (scePadSetVibration) sao
+  ignorados e um tremor em andamento para na hora (hle_pad.c). Chave vibration no gow3_nx.ini (1, o padrao).
+- Console: o item aparece, troca para Desligado e grava vibration=0 no .ini.
+
+## 2026-12-19 — A333: WAD que nao le ate o fim (issue #5)
+
+- Issue #5 (crash ao entrar no predio das Cavernas, "em todas as versoes no mesmo ponto"): o log mostra, logo antes do
+  crash, "ERRO no WAD compactado .../CAV200.WAD: 327680 de 395168 bytes em 164102144 (errno 5)". O jogo abre o
+  CAV200.WAD ao entrar no predio e o le do inicio ao fim; so o ultimo pedaco falhou (o arquivo do jogador no cartao esta
+  danificado ou incompleto no fim). O jogo recebeu a leitura curta, montou a fase com parte do arquivo e caiu logo
+  depois (enderecos sem sentido; o "0xd401" do crash.txt e consequencia). No console daqui, com o save do jogador, a
+  mesma leitura vem inteira e o Kratos entra no predio sem problema. O CAV200.WAD gerado aqui tem 113.268.715 bytes no
+  cartao (compactado).
+- switch/source/hle_file.c: uma leitura de WAD que falha antes do fim do arquivo e tentada de novo (3 vezes, 100 ms de
+  intervalo: um erro do cartao pode passar). Se continuar falhando, a leitura nao volta: o jogo fica no simbolo de
+  carregamento com um aviso na tela que diz qual arquivo copiar de novo, em vez de cair. Vale para os WADs compactados e
+  para os comuns (depois da leitura por buffer). sdmc:/switch/gow3/simular_wad_danificado com o nome de um WAD faz as
+  leituras dele falharem da metade em diante, para teste (nada muda no cartao).
+- Console: com BAS200.WAD simulado, o save "Cidade de Olimpia" mostra "Arquivo do jogo danificado" com o caminho do
+  arquivo e o simbolo de carregamento seguindo, sem crash.

@@ -653,6 +653,15 @@ void gpu_remote_command(const char *line) {
     } else if (sscanf(line, "rcpfast %d", &v) == 1) {
         extern volatile int g_x86_recip_fast; /* x64ctx.c */
         g_x86_recip_fast = v != 0;
+    } else if (sscanf(line, "hkick %d", &v) == 1) {
+        hle_set_kick(v);
+        if (g_gow3_log_file)
+            fprintf(g_gow3_log_file, "[CMD] hkick %d (thread pronta: 2 acorda o host que pode roda-la, que espera sem a trava;"
+                    " 1 o mesmo numa condvar; 0 qualquer host)\n", v < 0 ? 0 : v > 2 ? 2 : v);
+    } else if (sscanf(line, "tspin %d", &v) == 1) {
+        hle_set_lock_spin(v < 0 ? 0 : (uint32_t)v);
+        if (g_gow3_log_file)
+            fprintf(g_gow3_log_file, "[CMD] tspin %d (us de giro na trava HLE disputada antes de dormir)\n", v < 0 ? 0 : v > 100 ? 100 : v);
     } else if (sscanf(line, "mainkeep %d", &v) == 1) {
         hle_set_main_keep(v);
     } else if (sscanf(line, "glock %d", &v) == 1) {

@@ -574,6 +574,67 @@ static void log_big_read(GFile *f, uint64_t want, size_t got, void *dst, int64_t
     gow3_log_flush();
 }
 
+/* A333 (issue #5: a player's CAV200.WAD could not be read to its end, errno 5, the same spot in every build: the game
+ * took the short read, built the level from part of its file and crashed a moment later). A WAD read that fails before
+ * the end of the file is tried again (an SD card error can pass); when it still fails the read never returns, so the
+ * game waits on it with its loading symbol turning, under a notice naming the file. sdmc:/switch/gow3/
+ * simular_wad_danificado holds a WAD name (R_HARPY10.WAD) whose reads then fail from the middle of the file on, for a
+ * test (nothing is changed on the card) */
+static char s_wad_bad_sim[64];
+static int s_wad_bad_sim_read;
+static uint64_t wad_damage_cap(const GFile *f, uint64_t size) {
+    if (!s_wad_bad_sim_read) {
+        s_wad_bad_sim_read = 1;
+        FILE *fp = fopen("sdmc:/switch/gow3/simular_wad_danificado", "rb");
+        if (fp) {
+            const size_t n = fread(s_wad_bad_sim, 1, sizeof(s_wad_bad_sim) - 1, fp);
+            fclose(fp);
+            s_wad_bad_sim[n] = 0;
+            s_wad_bad_sim[strcspn(s_wad_bad_sim, " \r\n")] = 0;
+        }
+    }
+    return s_wad_bad_sim[0] && is_game_wad(f->guest) && !strcasecmp(base_name(f->guest), s_wad_bad_sim) ? size / 2 : UINT64_MAX;
+}
+/* plain bytes of a compressed WAD at `at`, as wadz_pread, with the simulated damage */
+static size_t wad_zread(GFile *f, void *dst, size_t n, uint64_t at) {
+    const uint64_t cap = wad_damage_cap(f, wadz_size(f->z));
+    if (at >= cap) {
+        errno = EIO;
+        return 0;
+    }
+    const size_t want = n;
+    if (at + n > cap) n = (size_t)(cap - at);
+    const size_t got = wadz_pread(f->z, dst, n, at);
+    if (got == n && n < want) errno = EIO; /* the simulated damage */
+    return got;
+}
+/* On the IO thread: the read cannot be completed. Never returns */
+static void wad_damaged(const GFile *f, uint64_t at, size_t got, size_t want, int err) {
+    const char *rel = strstr(f->guest, "/EXEC/");
+    rel = rel ? rel + 1 : f->guest;
+    char text[400];
+    snprintf(text, sizeof(text),
+             gow3_tr("Não foi possível ler %s\n"
+                     "até o fim no cartão SD: o arquivo está danificado ou incompleto.\n"
+                     "Copie esse arquivo de novo para o cartão (ou gere o jogo de novo).",
+                     "%s could not be read\n"
+                     "to its end on the SD card: the file is damaged or incomplete.\n"
+                     "Copy that file to the card again (or make the game again).",
+                     "No se pudo leer %s\n"
+                     "hasta el final en la tarjeta SD: el archivo está dañado o incompleto.\n"
+                     "Copia ese archivo de nuevo a la tarjeta (o genera el juego de nuevo)."),
+             rel);
+    if (g_gow3_log_file) {
+        fprintf(g_gow3_log_file, "[FILE] WAD danificado: %s, %zu de %zu bytes em %llu (errno %d): o jogo espera nesta leitura (aviso na tela)\n",
+                f->host, got, want, (unsigned long long)at, err);
+        gow3_log_flush();
+    }
+    for (;;) {
+        ui_notice_show(gow3_tr("Arquivo do jogo danificado", "Damaged game file", "Archivo del juego dañado"), text, 120);
+        svcSleepThread(120000000000ULL);
+    }
+}
+
 /* Reads release the HLE lock: other cores keep running HLE calls while the SD card works */
 typedef struct {
     GFile *f;
@@ -592,14 +653,20 @@ static void read_job(void *arg) {
         /* A306: a compressed WAD: its blocks unpacked by the CPU into the destination */
         lazy_mem_commit_range(j->dst, j->want);
         const uint64_t at = j->at >= 0 ? (uint64_t)j->at : j->f->zpos;
-        j->got = wadz_pread(j->f->z, j->dst, j->want, at);
-        if (j->at < 0) j->f->zpos = at + j->got;
-        if (j->got < j->want && at + j->got < wadz_size(j->f->z) && g_gow3_log_file) {
-            static uint32_t s_zerr;
-            if (s_zerr++ < 64)
-                fprintf(g_gow3_log_file, "[FILE] ERRO no WAD compactado %s: %zu de %zu bytes em %llu (errno %d)\n", j->f->host, j->got,
-                        j->want, (unsigned long long)at, errno);
+        j->got = wad_zread(j->f, j->dst, j->want, at);
+        for (int tries = 0; j->got < j->want && at + j->got < wadz_size(j->f->z); tries++) {
+            const int err = errno;
+            if (g_gow3_log_file) {
+                static uint32_t s_zerr;
+                if (s_zerr++ < 64)
+                    fprintf(g_gow3_log_file, "[FILE] ERRO no WAD compactado %s: %zu de %zu bytes em %llu (errno %d)%s\n", j->f->host,
+                            j->got, j->want, (unsigned long long)at, err, tries < 3 ? ", lendo de novo" : "");
+            }
+            if (tries == 3) wad_damaged(j->f, at, j->got, j->want, err); /* does not return */
+            svcSleepThread(100000000ULL);
+            j->got += wad_zread(j->f, (uint8_t *)j->dst + j->got, j->want - j->got, at + j->got);
         }
+        if (j->at < 0) j->f->zpos = at + j->got;
         mutexUnlock(&j->f->io);
         return;
     }
@@ -630,6 +697,8 @@ static void read_job(void *arg) {
             if (n < want) break;
         }
         free(tmp);
+        if (j->got < j->want && ferror(j->f->fp) && is_game_wad(j->f->guest)) /* A333 */
+            wad_damaged(j->f, (uint64_t)start, j->got, j->want, errno);
         s_read_retries++;
         if (g_gow3_log_file && s_read_retries <= 64)
             fprintf(g_gow3_log_file, "[FILE] leitura direta recusada (errno %d) em %p, %zu de %zu bytes de %s: refeita por buffer -> %zu bytes%s\n",

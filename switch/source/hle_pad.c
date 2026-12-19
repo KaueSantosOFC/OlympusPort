@@ -426,12 +426,20 @@ static uint64_t pad_info(X64Ctx *ctx) {
     return 0;
 }
 
+/* A332 (issue #6): the menu's "Vibration" off: the motors stopped now, and the game's requests dropped from then on */
+void hle_pad_vibration_stop(void) {
+    if (!s_vib_ready) return;
+    HidVibrationValue v[2];
+    for (int i = 0; i < 2; i++) v[i].amp_low = 0.f, v[i].freq_low = 160.f, v[i].amp_high = 0.f, v[i].freq_high = 320.f;
+    hidSendVibrationValues(s_vib, v, 2);
+}
+
 /* OrbisPadVibrationParam: large motor, small motor (0..255) */
 static uint64_t pad_vibration(X64Ctx *ctx) {
     if (!valid(ctx)) return ERR_INVALID_HANDLE;
     const uint8_t *p = (const uint8_t*)(uintptr_t)ctx->rsi;
     if (!p) return ERR_INVALID_ARG;
-    if (s_vib_ready) {
+    if (s_vib_ready && g_settings.vibration) {
         HidVibrationValue v[2];
         for (int i = 0; i < 2; i++) {
             v[i].amp_low = p[0] / 255.0f;

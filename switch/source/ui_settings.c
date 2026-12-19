@@ -17,6 +17,7 @@
 extern FILE *g_gow3_log_file;
 void gow3_log_flush(void);
 extern volatile uint8_t g_cheat_health; /* x64ctx.c */
+void hle_pad_vibration_stop(void);      /* hle_pad.c (A332) */
 extern volatile uint8_t g_gfx_bloom; /* x64ctx.c (A256) */
 void hle_pad_ui_focus(int on);
 uint64_t hle_pad_ui_take(uint64_t *held);
@@ -53,14 +54,14 @@ enum {
     IT_RESOLUTION, IT_FPS, IT_DOF, IT_BLOOM,
     IT_CLOCK_MODE, IT_CPU, IT_GPU, IT_MEM,
     IT_OVL_FPS, IT_OVL_SH,
-    IT_CUTSCENES, IT_HEALTH,
+    IT_CUTSCENES, IT_HEALTH, IT_VIBRATION,
     IT_LANGUAGE, IT_DIAG, IT_CAMREC, IT_RESET_ALL,
 };
 static const int k_tab_items[TAB_COUNT][5] = {
     {IT_RESOLUTION, IT_FPS, IT_DOF, IT_BLOOM, -1},
     {IT_CLOCK_MODE, IT_CPU, IT_GPU, IT_MEM, -1},
     {IT_OVL_FPS, IT_OVL_SH, -1},
-    {IT_CUTSCENES, IT_HEALTH, -1},
+    {IT_CUTSCENES, IT_HEALTH, IT_VIBRATION, -1},
     {IT_LANGUAGE, IT_DIAG, IT_CAMREC, IT_RESET_ALL, -1},
 };
 
@@ -195,6 +196,7 @@ static void value_text(int item, char *out, size_t size) {
         break;
     }
     case IT_CUTSCENES: snprintf(out, size, "%s", g_settings.skip_cutscenes ? L("Sim", "Yes", "Sí") : L("Não", "No", "No")); break;
+    case IT_VIBRATION: snprintf(out, size, "%s", g_settings.vibration ? on : off); break;
     case IT_HEALTH:
         snprintf(out, size, "%s", g_settings.infinite_health == 0 ? off
                                   : g_settings.infinite_health == 1 ? L("Jogador", "Player", "Jugador") : L("Todos", "Everyone", "Todos"));
@@ -224,6 +226,7 @@ static const char *label(int item) {
     case IT_OVL_SH: return L("Shaders (SH) na tela", "Shaders (SH) on screen", "Shaders (SH) en pantalla");
     case IT_CUTSCENES: return L("Pular cutscenes", "Skip cutscenes", "Saltar cinemáticas");
     case IT_HEALTH: return L("Vida infinita", "Infinite health", "Vida infinita");
+    case IT_VIBRATION: return L("Vibração", "Vibration", "Vibración");
     case IT_LANGUAGE: return L("Idioma", "Language", "Idioma");
     case IT_DIAG: return L("Diagnóstico", "Diagnostic", "Diagnóstico");
     case IT_CAMREC: return L("Câmera (últimos 13 s)", "Camera (last 13 s)", "Cámara (últimos 13 s)");
@@ -269,6 +272,9 @@ static const char *hint(int item) {
                                 "Salta los vídeos de las cinemáticas en cuanto empiezan.");
     case IT_HEALTH: return L("Para testes: vida cheia o tempo todo.", "For testing: full health all the time.",
                              "Para pruebas: vida llena todo el tiempo.");
+    case IT_VIBRATION: return L("Vibração do controle. O jogo não tem essa opção nos menus dele.",
+                                "The controller's rumble. The game has no option for it in its own menus.",
+                                "Vibración del mando. El juego no tiene esa opción en sus menús.");
     case IT_LANGUAGE: return L("Idioma do launcher e destes menus. O texto do jogo usa as Opções do próprio jogo.",
                                "Launcher and menu language. The game's own text follows the game's Options.",
                                "Idioma del launcher y de estos menús. El texto del juego usa las Opciones del juego.");
@@ -369,6 +375,10 @@ static void change(int item, int dir, int action) {
         gow3_dk_set_vcache("overlaysh", g_settings.overlay_shaders);
         break;
     case IT_CUTSCENES: g_settings.skip_cutscenes = !g_settings.skip_cutscenes; break;
+    case IT_VIBRATION:
+        g_settings.vibration = !g_settings.vibration;
+        if (!g_settings.vibration) hle_pad_vibration_stop(); /* a rumble going on now stops at once */
+        break;
     case IT_HEALTH:
         g_settings.infinite_health = step(k_health, COUNT(k_health), g_settings.infinite_health, dir);
         g_cheat_health = (uint8_t)g_settings.infinite_health;

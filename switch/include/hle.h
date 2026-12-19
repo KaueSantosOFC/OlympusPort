@@ -68,6 +68,8 @@ int hle_lock_hold_top(uint64_t ticks[3], uint32_t sites[3]);
 bool hle_lock_held_by_host(int index);
 bool hle_on_guest_host(void); /* a scheduler host thread (guest code runs on it) */
 void hle_set_main_keep(int on); /* live_cmd "mainkeep 1|0" */
+void hle_set_kick(int on); /* live_cmd "hkick 0|1|2" (A330, A331) */
+void hle_set_lock_spin(uint32_t us); /* live_cmd "tspin <us>" (A331) */
 const char *hle_thread_where(int *host);
 /* Release / retake the global guest lock around host calls that block */
 void hle_guest_unlock(void);

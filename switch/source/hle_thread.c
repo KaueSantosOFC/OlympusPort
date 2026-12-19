@@ -108,6 +108,10 @@ typedef struct Host {
     uint32_t site;           /* what the next hle_lock is for (hle_lock_site) */
     int yield_any;           /* the thread leaving was spinning: give the host to another first */
     int no_spin;             /* A261: above the GPU thread's priority, an idle spin would take its core */
+    CondVar cv;              /* A330: what this host waits on while idle (one waiter: a wake-up is for it) */
+    CondVar *wait_cv;        /* the one it waits on now (s_cv with "hkick 0") */
+    int wait_kind;           /* how it waits while idle (s_kick when it began): 0 s_cv, 1 cv, 2 wake_word (A331) */
+    volatile int32_t wake_word; /* A331: bumped by a kick; the idle host waits on it with the HLE lock released */
 } Host;
 
 static Host s_hosts[MAX_HOSTS];
@@ -199,6 +203,23 @@ int hle_lock_hold_top(uint64_t ticks[3], uint32_t sites[3]) {
     return n;
 }
 
+/* A331: a contended take spins this many ticks before it sleeps in the kernel (live_cmd "tspin <us>"; 0: sleeps at
+ * once). A thread asleep on a libnx mutex is handed it by the unlock and owns it before it runs again: the lock then
+ * stays taken for that thread's whole wake-up */
+static volatile uint32_t s_lock_spin_ticks = 0;
+void hle_set_lock_spin(uint32_t us) { s_lock_spin_ticks = (us > 100 ? 100 : us) * 192 / 10; }
+static inline void lock_slow(void) {
+    const uint32_t n = s_lock_spin_ticks;
+    if (n) {
+        const uint64_t until = armGetSystemTick() + n;
+        do {
+            __asm__ volatile("yield");
+            if (!__atomic_load_n((const volatile uint32_t *)&s_lock, __ATOMIC_RELAXED) && mutexTryLock(&s_lock)) return;
+        } while (armGetSystemTick() < until);
+    }
+    mutexLock(&s_lock);
+}
+
 void hle_lock(void) {
     Host *h = host_self();
     if (!h) return; /* host threads outside the scheduler (present, watchdog) never take it */
@@ -206,7 +227,7 @@ void hle_lock(void) {
     uint64_t waited = 0;
     if (!mutexTryLock(&s_lock)) { /* contention: how long hosts stand still on the lock */
         const uint64_t t0 = armGetSystemTick();
-        mutexLock(&s_lock);
+        lock_slow();
         waited = armGetSystemTick() - t0;
         s_stats.lock_waits++;
         s_stats.lock_wait_ticks += waited;
@@ -251,7 +272,7 @@ void hle_relock(int depth) {
     uint64_t waited = 0;
     if (!mutexTryLock(&s_lock)) {
         const uint64_t t0 = armGetSystemTick();
-        mutexLock(&s_lock);
+        lock_slow();
         waited = armGetSystemTick() - t0;
         s_stats.lock_waits++;
         s_stats.lock_wait_ticks += waited;
@@ -319,6 +340,51 @@ static volatile int s_urgent_on = 1;
 void hle_set_urgent(int on) { s_urgent_on = on != 0; if (!on) g_hle_urgent_tick = 0; }
 void hle_set_sched_mode(int mode) { s_sched_mode = mode < 0 ? 0 : mode > 3 ? 3 : mode; }
 
+/* How an idle host waits and is woken (live_cmd "hkick 0|1|2").
+ * 0: every idle host waited on one condition variable tied to the HLE lock, and a thread made ready woke whichever
+ *    host the kernel picked. When that host could not take it (the main thread is pinned to host 0, brbDriver to 2,
+ *    the workers run on 0 and 2), it slept again and the thread waited for its host's timeout, the earliest
+ *    sleeper's deadline: the game's own short polls (post_np_activity's usleep(100), ~3500 a second) kept those short.
+ * 1 (A330): each host has its own condition variable, and a thread made ready (or left ready by a host that switched
+ *    to another) wakes an idle host that may take it: its pinned one, else the highest-numbered, host 0 last.
+ * 2 (A331, default): as 1, the host waiting on its own word (svcWaitForAddress) with the lock released. Signalled, a
+ *    condition variable makes the kernel give the sleeping host the HLE lock at once (at the signaller's unlock),
+ *    before that host runs again: the thread that readied the work (the main thread, signalling its job semaphores)
+ *    then stood on its next hle_lock for the host's whole wake-up, and host 1 waits for core 1 behind the GPU thread
+ *    (0x2B over the hosts' 0x2C). With the 100 us poll made 2 ms long the main thread's lock wait went from 0.5 to
+ *    1.7 ms a frame and the cave lost 6% with 0 and 1 (49.2 fps), none with 2 (52.9). Now the host takes the lock
+ *    once it runs */
+static volatile int s_kick = 2;
+void hle_set_kick(int on) { s_kick = on < 0 ? 0 : on > 2 ? 2 : on; }
+static inline bool may_take(const GuestThread *t, const Host *h);
+/* Lock held */
+static inline void kick_host(Host *h) {
+    h->idle = 2; /* woken: not counted again */
+    if (h->wait_kind == 2) {
+        __atomic_fetch_add(&h->wake_word, 1, __ATOMIC_RELEASE);
+        svcSignalToAddress((void *)&h->wake_word, SignalType_Signal, 0, 1);
+        return;
+    }
+    condvarWakeAll(h->wait_cv); /* its own: one waiter; s_cv (a host from before an "hkick" change): all of them */
+}
+static void kick_for(const GuestThread *t) {
+    if (t->pin >= 0 && t->pin < s_host_count) {
+        Host *h = &s_hosts[t->pin];
+        if (h->idle == 1) kick_host(h);
+        return;
+    }
+    for (int i = s_host_count - 1; i >= 0; i--) /* host 0 (the main thread's) last */
+        if (s_hosts[i].idle == 1 && may_take(t, &s_hosts[i])) {
+            kick_host(&s_hosts[i]);
+            return;
+        }
+}
+static void kick_all(void) {
+    for (int i = 0; i < s_host_count; i++)
+        if (s_hosts[i].idle == 1) kick_host(&s_hosts[i]);
+    condvarWakeAll(&s_cv);
+}
+
 /* Lock held: ready the threads waiting on `obj`, and those waiting on anything (log 209: every
  * semaphore signal of the job system readied EVERY waiting thread, sleepers included, ~110 thousand
  * HLE lock entries a second, 13.6% of all samples standing on the lock in crowded fights) */
@@ -329,8 +395,10 @@ static void wake_obj(const void *obj) {
             mark_ready(t);
             readied++;
             if (t->rt && s_urgent_on) g_hle_urgent_tick = 1; /* due now: a host hands itself over */
+            if (s_kick) kick_for(t);
         }
     if (readied) s_ready_seq++;
+    if (s_kick) return;
     for (int i = 0; i < s_host_count; i++) idle += s_hosts[i].idle;
     for (int i = 0; i < readied && i < idle; i++) condvarWakeOne(&s_cv);
 }
@@ -343,8 +411,10 @@ static void wake_all(void) {
             mark_ready(t);
             readied++;
             if (t->rt && s_urgent_on) g_hle_urgent_tick = 1;
+            if (s_kick) kick_for(t);
         }
     if (readied) s_ready_seq++;
+    if (s_kick) return;
     for (int i = 0; i < s_host_count; i++) idle += s_hosts[i].idle;
     /* one idle host per thread that can now run, not every host for every wakeup */
     for (int i = 0; i < readied && i < idle; i++) condvarWakeOne(&s_cv);
@@ -458,6 +528,9 @@ static void host_loop(Host *h) {
             if (!pick && skip && runnable(skip, h, now)) pick = skip;
         }
         if (pick) {
+            /* A330: the thread this host left (preempted or yielding) can still run: an idle host that may take it
+             * runs it now, not at its next timeout */
+            if (s_kick && prev && prev != pick && prev->state == T_READY) kick_for(prev);
             pick->on_cpu = 1;
             pick->run_since = now;
             h->cur = pick;
@@ -480,7 +553,7 @@ static void host_loop(Host *h) {
             s_lock_owner = NULL;
             mutexUnlock(&s_lock);
             while (s_ready_seq == seq && now_ns() < until) __asm__ volatile("yield");
-            mutexLock(&s_lock);
+            if (!mutexTryLock(&s_lock)) lock_slow();
             s_lock_owner = h;
             lock_taken(HLE_SITE_SCHED, 0);
             if (s_ready_seq != seq) continue;
@@ -489,13 +562,29 @@ static void host_loop(Host *h) {
             if (!wait) continue;
         }
         h->idle = 1;
-        lock_released(); /* the wait gives the lock up: not "held by the scheduler" (log 212) */
-        s_lock_owner = NULL;
-        Result r = condvarWaitTimeout(&s_cv, &s_lock, wait);
-        s_lock_owner = h;
+        const int kind = s_kick;
+        h->wait_kind = kind;
+        bool timed_out;
+        if (kind == 2) {
+            const int32_t seq = h->wake_word; /* a kick from here on changes it: the wait below returns at once */
+            lock_released();
+            s_lock_owner = NULL;
+            mutexUnlock(&s_lock);
+            const Result r = svcWaitForAddress((void *)&h->wake_word, ArbitrationType_WaitIfEqual, seq, (s64)wait);
+            if (!mutexTryLock(&s_lock)) lock_slow();
+            s_lock_owner = h;
+            timed_out = R_VALUE(r) == KERNELRESULT(TimedOut);
+        } else {
+            h->wait_cv = kind ? &h->cv : &s_cv;
+            lock_released(); /* the wait gives the lock up: not "held by the scheduler" (log 212) */
+            s_lock_owner = NULL;
+            const Result r = condvarWaitTimeout(h->wait_cv, &s_lock, wait);
+            s_lock_owner = h;
+            timed_out = R_FAILED(r);
+        }
         lock_taken(HLE_SITE_SCHED, 0);
         h->idle = 0;
-        if (R_FAILED(r) && earliest == UINT64_MAX) {
+        if (timed_out && earliest == UINT64_MAX) {
             for (GuestThread *t = s_threads; t; t = t->next)
                 if (t->state == T_WAITING && !t->wake_at) mark_ready(t);
         }
@@ -633,7 +722,7 @@ static void offload_main(void *arg) {
          * (A194 in the menu: 0.46 ms average wait for ~0.08 ms of decoding, 54 ms the longest), and every idle host
          * woken (the one waking may not be the waiter's: brbDriver is pinned to host 2) */
         if (job->waiter->rt && s_urgent_on) g_hle_urgent_tick = 1; /* due now, as wake_obj does */
-        condvarWakeAll(&s_cv);
+        kick_all();
         hle_unlock_foreign();
     }
 }
@@ -854,6 +943,7 @@ void hle_thread_init_main(X64Ctx *ctx, const HleTlsInfo *tls, int hosts) {
     s_tls = *tls;
     mutexInit(&s_lock);
     condvarInit(&s_cv);
+    for (int i = 0; i < MAX_HOSTS; i++) condvarInit(&s_hosts[i].cv), s_hosts[i].wait_cv = &s_cv;
     GuestThread *t = calloc(1, sizeof(*t));
     t->ctx = ctx;
     t->prio = DEFAULT_PRIO;
@@ -1182,7 +1272,7 @@ static uint64_t thread_create(X64Ctx *ctx) {
     s_alive++;
     s_stats.created++;
     *(uint64_t*)(uintptr_t)out = (uint64_t)(uintptr_t)t;
-    condvarWakeAll(&s_cv); /* idle hosts can start it */
+    kick_all(); /* idle hosts can start it */
     return 0;
 }
 

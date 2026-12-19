@@ -30,6 +30,7 @@ typedef struct {
     int clock_mode;      /* GOW3_CLOCK_PROJECT: the game sets cpu/gpu/mem_mhz; GOW3_CLOCK_SYSTEM: never touched (an
                           * overclock tool such as Horizon OC or sys-clk, or the console's own rates; 2026-12-13) */
     int language;        /* the launcher's and the menus' language: GOW3_LANG_AUTO (the console's) or one below */
+    int vibration;       /* the controller's rumble (A332, issue #6: the game itself has no option for it) */
 } Gow3Settings;
 
 enum { GOW3_CLOCK_PROJECT = 0, GOW3_CLOCK_SYSTEM = 1 };

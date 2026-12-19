@@ -1,4 +1,4 @@
-# Pendências (15/12/2026)
+# Pendências (19/12/2026)
 
 O que ainda falta ou está errado, do mais visível ao menos. O diário de cada investigação está em
 [PROGRESSO_2026-10-20.md](PROGRESSO_2026-10-20.md).
@@ -21,7 +21,9 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
 3. **Desempenho em cenas pesadas**: a maior parte do jogo segura 30 FPS; lutas na cidade de Olímpia ficam em 26–28 e
    cenas com muitos efeitos (a vista de Hades) caem para uns 20. Nas lutas o limite é a CPU da thread de GPU (gravar
    cada draw custa ~13–16 µs; medido com o `gpuperfil`), não a GPU. O próximo passo grande é dividir a gravação dos
-   draws entre threads. A325 (memória do jogo em páginas de 2 MB) deu +3,8% numa cena parada limitada pela CPU.
+   draws entre threads. A325 (memória do jogo em páginas de 2 MB) deu +3,8% numa cena parada limitada pela CPU;
+   A331 (o host ocioso acordado sem segurar a trava do HLE) +1,4% na caverna e +0,4 a +4% na luta. O giro curto na
+   trava disputada ("tspin 5") deu +1% na caverna; falta medir na luta antes de virar padrão.
 4. **Shaders sem o cache do [Y]**: cada efeito novo trava um pouco na primeira vez que aparece. Com o cache, o contrato
    de variantes prevê ~99% dos programas; o resto (formato do stream de algumas malhas, modos mistos de passe) ainda
    compila durante o jogo.
@@ -88,6 +90,12 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
   gerar o jogo de novo pelo gerador (A321).
 - Ferramenta de tempo de GPU por shader (`gpuperfil`) e relatório do erro da GPU com tipo, endereço e trilha dos draws
   (A313, A317).
+- Crash ao entrar no prédio das Cavernas ([issue #5](https://github.com/KaueSantosOFC/OlympusPort/issues/5)): o
+  `CAV200.WAD` do cartão do jogador não lia até o fim (errno 5) e o jogo montava a fase com parte do arquivo. Uma
+  leitura de WAD que falha agora é tentada de novo e, se continuar falhando, o jogo para no carregamento com um aviso
+  que diz qual arquivo copiar de novo (A333).
+- Opção de vibração no menu do port (+ e − juntos, aba Jogo), que o jogo não tem nos menus dele
+  ([issue #6](https://github.com/KaueSantosOFC/OlympusPort/issues/6)) (A332).
 
 ## Resolvido desde a lista de 03/12
 
