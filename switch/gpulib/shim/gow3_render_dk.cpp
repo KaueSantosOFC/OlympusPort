@@ -2634,9 +2634,16 @@ bool g_ldg = false;
  * default safe level (2) were kept, the other levels' are made again */
 constexpr uint64_t SchedRevision = 1;
 
+/* A358: UAM multiplied every vertical derivative (dFdy, and fwidth through it) and interpolateAtOffset's y by a state
+ * deko3d never fills, so they came out 0. Only a module whose source has one changed: those get a hash of their own
+ * (the others keep theirs, so the installed pack and the [Y] stay valid for them) */
+constexpr uint64_t DerivRevision = 1;
+
 uint64_t SourceHash(const std::string& s, int stage) {
+    const bool deriv = s.find("dFdy") != std::string::npos || s.find("fwidth") != std::string::npos ||
+                       s.find("interpolateAtOffset") != std::string::npos;
     uint64_t h = 1469598103934665603ull ^ uint64_t(stage) ^ (UamVersion << 8) ^ (uint64_t(g_safe_sched) << 16) ^
-                 (g_safe_sched != 2 ? SchedRevision << 24 : 0) ^ (g_ldg ? 1ull << 32 : 0);
+                 (g_safe_sched != 2 ? SchedRevision << 24 : 0) ^ (g_ldg ? 1ull << 32 : 0) ^ (deriv ? DerivRevision << 40 : 0);
     for (unsigned char c : s) h = (h ^ c) * 1099511628211ull;
     return h;
 }
@@ -2788,7 +2795,56 @@ bool PackAppend(uint64_t hash, const std::vector<uint8_t>& data) {
     return true;
 }
 
+/* A358: a pixel module UAM made before the vertical derivative fix. Its vertical derivatives were computed as
+ * DDY(c[1][0x0] * x), the factor a state UAM put at the start of the module's own constant buffer (constbuf1) as 0.0;
+ * a correct module never multiplies by that word when it is zero. A record of the translation cache names its modules
+ * by hash, without their source: such a module counts as missing, the program is translated again and its module made
+ * again under its new hash (SourceHash, DerivRevision). Fragment modules with a constbuf1 only: the scan is skipped
+ * for the rest. */
+std::atomic<int> g_stale_deriv_modules{0};
+bool StaleDerivModule(const std::vector<uint8_t>& dksh) {
+    if (dksh.size() < 24) return false;
+    uint32_t control_sz, programs_off;
+    std::memcpy(&control_sz, dksh.data() + 8, 4);
+    std::memcpy(&programs_off, dksh.data() + 16, 4);
+    if (size_t(programs_off) + 24 > dksh.size()) return false;
+    uint32_t type, entry, cb1_off, cb1_sz;
+    std::memcpy(&type, dksh.data() + programs_off, 4);
+    std::memcpy(&entry, dksh.data() + programs_off + 4, 4);
+    std::memcpy(&cb1_off, dksh.data() + programs_off + 12, 4);
+    std::memcpy(&cb1_sz, dksh.data() + programs_off + 16, 4);
+    if (type != 1 /* DkshProgramType_Fragment */ || cb1_sz < 4) return false;
+    const size_t start = size_t(control_sz) + entry + 0x80, end = size_t(control_sz) + cb1_off;
+    if (end + 4 > dksh.size() || start >= end) return false;
+    uint32_t first;
+    std::memcpy(&first, dksh.data() + end, 4);
+    if (first != 0) return false;
+    /* groups of four 64-bit words: the scheduling word, then three instructions */
+    for (size_t at = start; at + 32 <= end; at += 32)
+        for (size_t k = 1; k < 4; k++) {
+            uint64_t w;
+            std::memcpy(&w, dksh.data() + at + 8 * k, 8);
+            /* FMUL with a constant buffer operand (0100110001101...): slot at bits 34-38, word offset at 20-33 */
+            if ((w >> 51) == (0x4c68u >> 3) && ((w >> 34) & 0x1f) == 1 && ((w >> 20) & 0x3fff) == 0) return true;
+        }
+    return false;
+}
+
+bool LoadModuleData(uint64_t hash, std::vector<uint8_t>& out);
 bool LoadModule(uint64_t hash, std::vector<uint8_t>& out) {
+    if (!LoadModuleData(hash, out)) return false;
+    if (!StaleDerivModule(out)) return true;
+    if (g_stale_deriv_modules++ < 4) {
+        char line[128];
+        std::snprintf(line, sizeof(line), "[deko3d] A358: modulo %016llx de antes da correcao da derivada vertical: feito de novo",
+                      (unsigned long long)hash);
+        Log(line);
+    }
+    out.clear();
+    return false;
+}
+
+bool LoadModuleData(uint64_t hash, std::vector<uint8_t>& out) {
     {
         std::lock_guard<std::mutex> lock(g_preloaded_lock);
         auto found = g_preloaded.find(hash);

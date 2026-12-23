@@ -108,6 +108,11 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
 - Imports que o jogo chamava sem implementação (strdup, getargc, getargv, munmap) e os atributos de vídeo
   (sceVideoOutSetBufferAttribute, sceVideoOutGetResolutionStatus) feitos; a família sceLibcMspace* usa o heap do jogo
   (A357).
+- Derivada vertical zerada nos pixel shaders que leem o vizinho do quad: o UAM multiplicava todo dFdy (e o fwidth,
+  e o y do interpolateAtOffset) por um estado que o deko3d não preenche e que ele gravava como 0, então a linha de
+  baixo do quad lia a própria linha (derivadas manuais verticais 0, máscara do WQM sem os vizinhos de cima e de
+  baixo). A multiplicação saiu; só os módulos com derivada vertical são refeitos, o resto do cache continua valendo
+  (A358).
 
 ## Resolvido desde a lista de 03/12
 

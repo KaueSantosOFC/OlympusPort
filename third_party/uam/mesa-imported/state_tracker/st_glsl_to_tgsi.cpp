@@ -1641,30 +1641,14 @@ glsl_to_tgsi_visitor::visit_expression(ir_expression* ir, st_src_reg *op)
    case ir_unop_dFdy:
    case ir_unop_dFdy_coarse:
    case ir_unop_dFdy_fine:
-   {
-      /* The X component contains 1 or -1 depending on whether the framebuffer
-       * is a FBO or the window system buffer, respectively.
-       * It is then multiplied with the source operand of DDY.
-       */
-      static const gl_state_index16 transform_y_state[STATE_LENGTH]
-         = { STATE_INTERNAL, STATE_FB_WPOS_Y_TRANSFORM };
-
-      unsigned transform_y_index =
-         _mesa_add_state_reference(this->prog->Parameters,
-                                   transform_y_state);
-
-      st_src_reg transform_y = st_src_reg(PROGRAM_STATE_VAR,
-                                          transform_y_index,
-                                          glsl_type::vec4_type);
-      transform_y.swizzle = SWIZZLE_XXXX;
-
-      st_src_reg temp = get_temp(glsl_type::vec4_type);
-
-      emit_asm(ir, TGSI_OPCODE_MUL, st_dst_reg(temp), transform_y, op[0]);
+      /* gow3 (A358): Mesa multiplied DDY's operand by STATE_FB_WPOS_Y_TRANSFORM.x (1 for an FBO, -1 for
+       * the window system's buffer). deko3d never fills that state: the multiply read c[1][0x0], a
+       * constant buffer nothing binds, so every vertical derivative came out 0 (the finding of the
+       * renut-nx ports, their UAM patch 17). deko3d draws with the upper-left origin and no flip, an
+       * FBO's case: the hardware's DDY as it is, the row below minus the row above. */
       emit_asm(ir, ir->operation == ir_unop_dFdy_fine ?
-           TGSI_OPCODE_DDY_FINE : TGSI_OPCODE_DDY, result_dst, temp);
+           TGSI_OPCODE_DDY_FINE : TGSI_OPCODE_DDY, result_dst, op[0]);
       break;
-   }
 
    case ir_unop_frexp_sig:
       emit_asm(ir, TGSI_OPCODE_DFRACEXP, result_dst, undef_dst, op[0]);
@@ -2262,29 +2246,11 @@ glsl_to_tgsi_visitor::visit_expression(ir_expression* ir, st_src_reg *op)
    case ir_unop_interpolate_at_centroid:
       emit_asm(ir, TGSI_OPCODE_INTERP_CENTROID, result_dst, op[0]);
       break;
-   case ir_binop_interpolate_at_offset: {
-      /* The y coordinate needs to be flipped for the default fb */
-      static const gl_state_index16 transform_y_state[STATE_LENGTH]
-         = { STATE_INTERNAL, STATE_FB_WPOS_Y_TRANSFORM };
-
-      unsigned transform_y_index =
-         _mesa_add_state_reference(this->prog->Parameters,
-                                   transform_y_state);
-
-      st_src_reg transform_y = st_src_reg(PROGRAM_STATE_VAR,
-                                          transform_y_index,
-                                          glsl_type::vec4_type);
-      transform_y.swizzle = SWIZZLE_XXXX;
-
-      st_src_reg temp = get_temp(glsl_type::vec2_type);
-      st_dst_reg temp_dst = st_dst_reg(temp);
-
-      emit_asm(ir, TGSI_OPCODE_MOV, temp_dst, op[1]);
-      temp_dst.writemask = WRITEMASK_Y;
-      emit_asm(ir, TGSI_OPCODE_MUL, temp_dst, transform_y, op[1]);
-      emit_asm(ir, TGSI_OPCODE_INTERP_OFFSET, result_dst, op[0], temp);
+   case ir_binop_interpolate_at_offset:
+      /* gow3 (A358): the offset's y was multiplied by STATE_FB_WPOS_Y_TRANSFORM.x, the state deko3d
+       * never fills (see ir_unop_dFdy): the offset as it is, an FBO's case */
+      emit_asm(ir, TGSI_OPCODE_INTERP_OFFSET, result_dst, op[0], op[1]);
       break;
-   }
    case ir_binop_interpolate_at_sample:
       emit_asm(ir, TGSI_OPCODE_INTERP_SAMPLE, result_dst, op[0], op[1]);
       break;

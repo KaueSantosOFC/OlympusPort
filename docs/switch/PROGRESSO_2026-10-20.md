@@ -5785,3 +5785,23 @@ sessao compara.
   como o shadPS4; o jogo grava 1920x1080 no registro dele logo depois).
 - Console (save do Reino de Hades): "[HLE] 134 imports resolvidos por NID" (eram 118), nenhuma "Stub chamada",
   imagem normal, GPU igual. Nao muda o hash do tradutor nem o codigo do jogo.
+
+## 2026-12-23 — A358: a derivada vertical dos pixel shaders (UAM)
+- Achado dos ports renut-nx (patch 17 do UAM deles), conferido aqui: o st_glsl_to_tgsi.cpp do Mesa multiplica o
+  operando do DDY (dFdy, e o fwidth por ele) e o y do interpolateAtOffset por STATE_FB_WPOS_Y_TRANSFORM.x (1 para um
+  FBO, -1 para o buffer da janela). O deko3d nunca preenche esse estado: o UAM o poe no inicio do constbuf1 do proprio
+  modulo como 0.0, e o codigo le c[1][0x0] (FMUL antes do DDY). Toda derivada vertical saia 0.
+- Aqui so os pixel shaders com a leitura de quad emulada usam dFdy (emit_spirv_warp.cpp: QuadRead soma
+  dy * dFdyFine(linha) para ler a outra linha do quad; vem do DS_SWIZZLE e do S_WQM com mascara). Com o fator 0 a
+  linha de baixo lia a propria linha: derivadas manuais verticais 0 e a mascara do WQM sem os vizinhos de cima e de
+  baixo. O deko3d desenha com a origem em cima e sem inversao, o caso de um FBO no Mesa (fator +1): o DDY do
+  hardware como esta, a linha de baixo menos a de cima.
+- third_party/uam/mesa-imported/state_tracker/st_glsl_to_tgsi.cpp: sem a multiplicacao nos dois lugares. No PC, de
+  267 shaders de teste que compilam, os 8 com dFdy mudaram e os 259 outros sairam byte a byte iguais.
+- gow3_render_dk.cpp: SourceHash ganha DerivRevision (bit 40) so para fonte com dFdy, fwidth ou interpolateAtOffset;
+  o resto do pacote de modulos e do [Y] continua valendo. Um registro do cache de traducao nomeia os modulos pelo
+  hash gravado, sem a fonte: LoadModule recusa um modulo de fragmento cujo constbuf1 comeca com 0 e que tem FMUL de
+  c[1][0x0] (StaleDerivModule; os 8 velhos tem de 2 a 4 dessas, nenhum dos 259 outros le c[1]), e o programa e
+  traduzido de novo com o modulo refeito sob o hash novo ("[deko3d] A358: modulo ... feito de novo" no log). O hash
+  do tradutor nao muda.
+- Console (save do Reino de Hades): 4 modulos antigos refeitos, GPU igual (29,8-30,2 ms/quadro), imagem normal.
