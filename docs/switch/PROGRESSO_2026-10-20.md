@@ -5998,3 +5998,30 @@ sessao compara.
   com psrapido e progrep desligados/ligados 27,83 / 29,06 FPS (draws 32,0 / 30,6 ms por quadro), 0 falhas de audio.
   "verificacoes do SD: N usadas, 0 novas" nas tres: nenhuma verificacao de luz feita durante o jogo. Imagem normal,
   sem crash.
+
+## 2026-12-23 — A363-A365: menos trabalho por draw na thread de GPU
+
+- Na luta de Olimpia o limite e a gravacao dos draws (~31 ms por quadro, para ~26 ms de trabalho real da GPU). Duas
+  ideias medidas antes e descartadas: dividir a gravacao entre threads (na luta nao ha nucleo livre: uma thread
+  auxiliar ou tira tempo do jogo ou fica sem CPU) e guardar a ligacao de cada draw de um quadro para o outro (nenhum
+  draw repete o quadro anterior: o jogo monta as tabelas de cada draw em memoria nova a cada quadro). O perfil de CPU
+  da thread de GPU e plano; o que sobra e, na maior parte, falta de cache em tabelas grandes e as copias para o anel
+  de upload.
+- A363 (live_cmd "cortes 0|1", ligado por padrao): a cauda zerada ate 256 bytes do Upload so para o que pode virar
+  buffer uniforme (indices e vertices sao ligados no proprio tamanho; uma copia de vertices achada depois para um
+  buffer uniforme ganha a cauda nessa hora); a conferencia de cada programa por quadro pelas primeiras palavras e pelo
+  rodape OrbShdr (o hash do compilador) em vez de 8 palavras espalhadas pelo codigo (o hash inteiro a cada 64 quadros
+  continua); os slots da tabela de uploads do quadro pedidos antes das buscas dos buffers de cada estagio; e no
+  hle_gnm.c a lista de pixel shaders do quadro nao e percorrida quando o PS e o do draw anterior.
+- A364 ("prefcedo 0|1", ligado): o que o draw vai buscar pedido a memoria quando a chave ja e conhecida: o slot do
+  indice no inicio do draw e a entrada dele depois da fase de programa; os grupos de vertices de uma vez; no
+  ProgramSpec os slots de mascara dos dois estagios antes de percorrer as tabelas (SRT) e os vetores de cada um logo
+  depois. Mesmas buscas, na mesma ordem.
+- A365 ("copiafundida 0|1", ligado): o Upload copia os dados e zera a cauda numa passada so, com stores alinhados de
+  16 bytes (o anel e memoria nao cacheada pela CPU, de escrita combinada: o memcpy de tamanhos pequenos faz stores
+  sobrepostos e o memset comecava desalinhado). A cauda continua necessaria: o deko3d arredonda o tamanho do buffer
+  uniforme para 256 bytes. Conferido no PC: igual a memcpy + memset byte a byte de 0 a 1100 bytes.
+- Console (A/B na mesma luta): A363 28,54 -> 29,38 FPS, A364 29,15 -> 29,28, A365 29,12 -> 29,78, 0 falhas de audio.
+  Reino de Hades e caverna parados (presos na GPU): sem mudanca. Nada muda no tradutor: o [Y] continua valendo.
+- Build publica (gerada do repositorio): luta de Olimpia com tudo desligado/ligado 28,31 / 29,96 FPS (draws 31,6 /
+  29,6 ms por quadro), 0 falhas de audio, sem crash, imagem normal.

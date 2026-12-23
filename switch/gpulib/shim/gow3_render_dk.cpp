@@ -614,6 +614,7 @@ struct FrameTable {
     uint32_t gen = 1;
     size_t used = 0;
     static size_t Index(uint64_t h) { return size_t((h * 0x9E3779B97F4A7C15ull) >> (64 - Bits)); }
+    void prefetch(uint64_t h) const { __builtin_prefetch(&slots[Index(h)]); } /* A363 */
     void clear() {
         used = 0;
         if (++gen == 0) {
@@ -866,6 +867,45 @@ struct SubTimer {
     ~SubTimer() { g_sub[id] += gow3_sys_ticks() - t0; }
 };
 
+/* A363 (2026-12-23, the Helios fight's GPU thread profile, no part over ~3%): small cuts per draw, live_cmd "cortes 0|1"
+ * for all of them. caudaleve: the zeroed tail to 256 bytes only for what may be bound as a uniform buffer (vertex and
+ * index copies are bound to their own size; a vertex copy found later for a uniform buffer gets its tail then). codrodape:
+ * a program's per-frame check by the code's first words and its OrbShdr footer (the compiler's hash; 2 cache lines)
+ * instead of 8 words spread over it (8 misses). preup: the frame ranges' slots of a stage's buffers prefetched before
+ * they are looked up one after the other (UploadShared's table, 1 MB, was 2.5% of the thread on one load) */
+bool g_tail_lite = true, g_code_footer = true, g_range_prefetch = true;
+/* A364: what a draw will look up asked from memory early, where its key is known before the lookup (the GPU thread's
+ * profile after A363: its largest parts are misses on these tables): the index range's front slot at the draw's start and
+ * its cache entry after the program phase; the vertex groups' front slots all at once; ProgramSpec's mask slots of both
+ * stages at its start and their arrays between the two SRT walks. Same lookups, same order. live_cmd "prefcedo 0|1" */
+bool g_pref_early = true;
+/* A365: Upload's copy and zeroed tail in one pass of aligned 16-byte stores (the ring is CPU-uncached, write-combined:
+ * memcpy's overlapping small stores and a memset from an unaligned start were ~3% of the GPU thread together). A
+ * destination not 16-aligned (some index copies) keeps memcpy + memset. live_cmd "copiafundida 0|1" */
+bool g_fused_copy = true;
+inline void CopyPadded(uint8_t* dst, const void* src_v, uint32_t bytes, uint32_t total) {
+    const uint8_t* src = static_cast<const uint8_t*>(src_v);
+    uint32_t i = 0;
+#if defined(__aarch64__)
+    for (; i + 64 <= bytes; i += 64) {
+        const uint8x16_t a = vld1q_u8(src + i), b = vld1q_u8(src + i + 16), c = vld1q_u8(src + i + 32), d = vld1q_u8(src + i + 48);
+        vst1q_u8(dst + i, a), vst1q_u8(dst + i + 16, b), vst1q_u8(dst + i + 32, c), vst1q_u8(dst + i + 48, d);
+    }
+    for (; i + 16 <= bytes; i += 16) vst1q_u8(dst + i, vld1q_u8(src + i));
+    if (i < bytes) { /* the last partial 16 bytes, zero after the data (the source not read past its end) */
+        alignas(16) uint8_t t[16] = {};
+        std::memcpy(t, src + i, bytes - i);
+        vst1q_u8(dst + i, vld1q_u8(t));
+        i += 16;
+    }
+    const uint8x16_t z = vdupq_n_u8(0);
+    for (; i < total; i += 16) vst1q_u8(dst + i, z);
+#else
+    std::memcpy(dst, src, bytes);
+    if (total > bytes) std::memset(dst + bytes, 0, total - bytes);
+#endif
+}
+
 DkGpuAddr Upload(const void* data, uint32_t bytes, uint32_t align = DK_UNIFORM_BUF_ALIGNMENT, int kind = UpOther) {
     SubTimer timer(SubUpload);
     g_upload_bytes += bytes;
@@ -891,8 +931,13 @@ DkGpuAddr Upload(const void* data, uint32_t bytes, uint32_t align = DK_UNIFORM_B
      * a constant buffer's end read as garbage, and the vertex shaders' light loops ran to their
      * guard (4096) for every vertex (draws with no sample at 300-850 us, Hades' temple 6 fps) */
     const uint32_t padded = (bytes + 255) & ~255u;
-    std::memcpy(s.upload_cpu + at, data, bytes);
-    if (padded > bytes) std::memset(s.upload_cpu + at + bytes, 0, padded - bytes);
+    const bool zero_tail = !(g_tail_lite && (kind == UpVertices || kind == UpIndices));
+    if (g_fused_copy && !(uintptr_t(s.upload_cpu + at) & 15)) {
+        CopyPadded(s.upload_cpu + at, data, bytes, zero_tail ? padded : (bytes + 15) & ~15u); /* A365 */
+    } else {
+        std::memcpy(s.upload_cpu + at, data, bytes);
+        if (padded > bytes && zero_tail) std::memset(s.upload_cpu + at + bytes, 0, padded - bytes);
+    }
     s.upload_used = at + padded;
     g_upload_kind[kind] += bytes;
     return s.upload_gpu + at;
@@ -973,8 +1018,21 @@ std::map<uint64_t, std::pair<uint32_t, DkGpuAddr>> g_frame_spans;
 DkGpuAddr UploadShared(const void* data, uint32_t bytes, int kind = UpBuffers) {
     const RangeKey key{uint64_t(uintptr_t(data)), bytes};
     const uint64_t kh = key.address * 31 + bytes;
-    if (const DkGpuAddr* found = g_frame_ranges.find(key, kh)) return *found;
     const bool geometry = kind == UpVertices || kind == UpIndices;
+    if (DkGpuAddr* found = g_frame_ranges.find(key, kh)) {
+        if (!(*found & 1)) return *found;
+        /* A363: a geometry copy without its zeroed tail */
+        const DkGpuAddr addr = *found & ~DkGpuAddr(1);
+        if (geometry) return addr;
+        FrameSlot& s = g_slots[g_slot];
+        const uint32_t padded = (bytes + 255) & ~255u;
+        if (addr >= s.upload_gpu && addr - s.upload_gpu + padded <= UploadSlotSize) {
+            std::memset(s.upload_cpu + (addr - s.upload_gpu) + bytes, 0, padded - bytes);
+            *found = addr;
+            return addr;
+        }
+        *found = addr; /* (not this slot's: a new copy below, this one's value no longer marked) */
+    }
     if (geometry && !g_frame_spans.empty()) {
         auto it = g_frame_spans.upper_bound(key.address);
         if (it != g_frame_spans.begin()) {
@@ -983,10 +1041,11 @@ DkGpuAddr UploadShared(const void* data, uint32_t bytes, int kind = UpBuffers) {
             if (off % 4 == 0 && off + bytes <= it->second.first) return it->second.second + off;
         }
     }
+    const bool no_tail = g_tail_lite && geometry && (bytes & 255); /* as Upload decides */
     const DkGpuAddr at = Upload(data, bytes, DK_UNIFORM_BUF_ALIGNMENT, kind);
     if (at) {
         bool fresh = false;
-        g_frame_ranges.emplace(key, kh, at, fresh);
+        if (DkGpuAddr* slot = g_frame_ranges.emplace(key, kh, at | DkGpuAddr(no_tail), fresh); slot && !fresh) *slot = at | DkGpuAddr(no_tail);
         if (geometry) {
             auto& span = g_frame_spans[key.address];
             if (bytes > span.first) span = {bytes, at};
@@ -2087,7 +2146,19 @@ uint64_t ShaderCode(uint64_t address) {
     if (e.address == address && e.hash && e.frame == g_frame) return e.hash; /* seen this frame already */
     uint32_t probe[8] = {};
     const bool probed = address && Gow3Common::GuestReadable(address, 8);
-    if (probed) {
+    bool footer = false;
+    if (probed && g_code_footer && reinterpret_cast<const uint32_t*>(uintptr_t(address))[0] == 0xbeeb03ffu) {
+        /* A363: the first words and the OrbShdr footer (its magic and the compiler's hash) */
+        const uint32_t* code = reinterpret_cast<const uint32_t*>(uintptr_t(address));
+        const uint64_t bytes = (uint64_t(code[1]) + 1) * 8;
+        if (bytes <= (1u << 20) && Gow3Common::GuestReadable(address + bytes, 24)) {
+            const uint32_t* f = reinterpret_cast<const uint32_t*>(uintptr_t(address + bytes));
+            probe[0] = code[0], probe[1] = code[1], probe[2] = f[0], probe[3] = f[1], probe[4] = f[4], probe[5] = f[5];
+            probe[7] = 0xA363u; /* (not equal to a probe of the 8 words: a change of mode takes the hash again) */
+            footer = true;
+        }
+    }
+    if (probed && !footer) {
         const uint32_t* code = reinterpret_cast<const uint32_t*>(uintptr_t(address));
         /* s_mov_b32 vcc_hi, imm: code + (imm + 1) * 8 is the footer (the code's length) */
         const uint64_t words = code[0] == 0xbeeb03ffu ? std::min<uint64_t>((uint64_t(code[1]) + 1) * 2, 16384) : 4;
@@ -2218,12 +2289,15 @@ void AddSharpWords(std::vector<uint32_t>& keep, const Fetch& f, uint32_t n, cons
     }
 }
 uint64_t g_spec_words_made = 0; /* A284: SpecWordsOf's slots (re)made */
+/* A284: 2^13 slots (were 2^10 for ~3000 stages in Olympus: Bas510 1508 programs; a collision redid the slot and
+ * allocated `keep` at every draw of either stage). The GPU thread's only (ProgramSpec with masked) */
+constexpr unsigned SpecWordsBits = 13;
+std::unique_ptr<SpecWords[]> g_spec_words_table(new SpecWords[size_t(1) << SpecWordsBits]());
+inline SpecWords& SpecSlot(const void* info) {
+    return g_spec_words_table[size_t((uint64_t(uintptr_t(info)) * 0x9E3779B97F4A7C15ull) >> (64 - SpecWordsBits))];
+}
 const SpecWords* SpecWordsOf(const Shader::Info& info, uint32_t flat_size, uint64_t epoch) {
-    /* A284: 2^13 slots (were 2^10 for ~3000 stages in Olympus: Bas510 1508 programs; a collision redid the slot and
-     * allocated `keep` at every draw of either stage). The GPU thread's only (ProgramSpec with masked) */
-    constexpr unsigned Bits = 13;
-    static std::unique_ptr<SpecWords[]> table(new SpecWords[size_t(1) << Bits]());
-    SpecWords& s = table[size_t((uint64_t(uintptr_t(&info)) * 0x9E3779B97F4A7C15ull) >> (64 - Bits))];
+    SpecWords& s = SpecSlot(&info);
     if (s.info == &info && s.epoch == epoch && s.flat_size == flat_size) return &s;
     g_spec_words_made++;
     s.info = &info;
@@ -2258,12 +2332,26 @@ uint64_t ProgramSpec(Gow3::TranslatedStage& vs, Gow3::TranslatedStage& ps, const
     {
         SubTimer flat_timer(SubFlatBuf);
         const uint64_t epoch = masked ? g_gow3_info_epoch.load(std::memory_order_relaxed) : 0;
+        /* both stages walked first, then keyed (A364: the order does not matter, each stage's words are its own); their
+         * mask slots asked for before the walks, each slot's arrays after its stage's walk */
+        const bool pre = g_pref_early && masked;
+        if (pre) __builtin_prefetch(&SpecSlot(vs.info.get())), __builtin_prefetch(&SpecSlot(ps.info.get()));
         for (Gow3::TranslatedStage* st : {&vs, &ps}) {
             auto& info = *st->info;
             const auto params = AmdGpu::GetParams(st == &vs ? regs.vs_program : regs.ps_program);
             info.pgm_base = params.Base();
             info.user_data = params.user_data;
             info.RefreshFlatBuf();
+            if (pre) {
+                const SpecWords& sl = SpecSlot(&info);
+                if (sl.info == &info && sl.epoch == epoch && sl.flat_size == info.FlatUserData().size() && !sl.index.empty()) {
+                    __builtin_prefetch(sl.index.data()), __builtin_prefetch(sl.keep.data());
+                    if (sl.index.size() > 16) __builtin_prefetch(sl.index.data() + 16), __builtin_prefetch(sl.keep.data() + 16);
+                }
+            }
+        }
+        for (Gow3::TranslatedStage* st : {&vs, &ps}) {
+            auto& info = *st->info;
             key = (key ^ uint64_t(uintptr_t(&info))) * 1099511628211ull;
             key = (key ^ info.pgm_base) * 1099511628211ull;
             const auto words = info.FlatUserData();
@@ -5572,6 +5660,18 @@ void BindStageBuffers(Gow3::TranslatedStage& st, const Shader::ShaderParams& par
     }
     Shader::Backend::Bindings bnd{};
     info.PushUd(bnd, push);
+    /* A363: the buffers' V#s read first, their frame range slots prefetched */
+    AmdGpu::Buffer sharps[DK_NUM_STORAGE_BUFS];
+    for (u32 i = 0; i < info.buffers.size() && i < DK_NUM_STORAGE_BUFS; i++) {
+        const auto& desc = info.buffers[i];
+        if (desc.buffer_type == Shader::BufferType::Flatbuf || desc.IsSpecial()) continue;
+        sharps[i] = desc.GetSharp(info);
+        if (g_range_prefetch && sharps[i].base_address) {
+            uint32_t size = std::min<uint32_t>(sharps[i].GetSize(), MaxBufferBytes);
+            if (ubo_mask >> i & 1) size = std::min<uint32_t>(size, DK_UNIFORM_BUF_MAX_SIZE);
+            if (size) g_frame_ranges.prefetch(sharps[i].base_address * 31 + size);
+        }
+    }
     DkBufExtents ext[DK_NUM_STORAGE_BUFS];
     uint32_t count = 0;
     static const uint32_t zero[4] = {};
@@ -5585,7 +5685,7 @@ void BindStageBuffers(Gow3::TranslatedStage& st, const Shader::ShaderParams& par
             data = info.FlatUserData().data();
             bytes = uint32_t(info.FlatUserData().size() * sizeof(u32));
         } else if (!desc.IsSpecial()) {
-            const auto v = desc.GetSharp(info);
+            const AmdGpu::Buffer& v = sharps[i];
             const uint32_t size = std::min<uint32_t>(v.GetSize(), MaxBufferBytes);
             if (v.base_address && size && Gow3Common::GuestReadable(v.base_address, size)) {
                 data = reinterpret_cast<const void*>(uintptr_t(v.base_address));
@@ -7317,21 +7417,46 @@ void BindVertexInputs(const DkProgram& p, const Regs& regs, uint32_t vertices, u
     DkBufExtents extents[MaxAttribs];
     uint32_t nbuf = 0;
     bool grouped[MaxAttribs] = {};
+    /* the groups first (A364: their cache slots asked for together), then each one bound */
+    struct Group {
+        int lead, n;
+        int members[MaxAttribs];
+        uint64_t start;
+        uint32_t bytes;
+    };
+    Group groups[MaxAttribs];
+    int ngroups = 0;
     for (int i = 0; i < count; i++) {
         if (grouped[i]) continue;
+        Group& g = groups[ngroups++];
+        g.lead = i, g.n = 0;
         uint64_t start = inputs[i].base, end = inputs[i].base + inputs[i].bytes;
-        int members[MaxAttribs], n = 0;
         for (int j = i; j < count; j++) {
             const Input& a = inputs[j];
             const bool same = j == i || (!grouped[j] && a.stride && a.stride == inputs[i].stride && a.divisor == inputs[i].divisor &&
                                          (a.base > inputs[i].base ? a.base - inputs[i].base : inputs[i].base - a.base) < a.stride);
             if (!same) continue;
             grouped[j] = true;
-            members[n++] = j;
+            g.members[g.n++] = j;
             start = std::min(start, a.base);
             end = std::max<uint64_t>(end, a.base + a.bytes);
         }
-        const uint32_t bytes = uint32_t(std::min<uint64_t>(end - start, MaxVertexBytes + 4096));
+        g.start = start;
+        g.bytes = uint32_t(std::min<uint64_t>(end - start, MaxVertexBytes + 4096));
+    }
+    if (g_pref_early && g_vertex_cache && ngroups > 1) {
+        for (int k = 0; k < ngroups; k++) __builtin_prefetch(&RangeFront(RangeKey{groups[k].start, groups[k].bytes}));
+        for (int k = 0; k < ngroups; k++) {
+            const RangeKey rk{groups[k].start, groups[k].bytes};
+            const RangeFrontSlot& f = RangeFront(rk);
+            if (f.entry && f.key == rk) __builtin_prefetch(f.entry);
+        }
+    }
+    for (int k = 0; k < ngroups; k++) {
+        const int i = groups[k].lead, n = groups[k].n;
+        const int* members = groups[k].members;
+        const uint64_t start = groups[k].start;
+        const uint32_t bytes = groups[k].bytes;
         if (!Gow3Common::GuestReadable(start, bytes)) continue;
         const void* src = reinterpret_cast<const void*>(uintptr_t(start));
         DkGpuAddr addr = CachedRangeFor(src, bytes, 0, nullptr);
@@ -8854,6 +8979,9 @@ extern "C" void gow3_dk_draw(const uint32_t* raw, const Gow3Draw* d) {
     g_draw_serial++;
     if (!d->count || g_dead) return;
     if (g_dk_debug || g_tracing) g_draw_detail.clear();
+    const RangeKey index_key{d->index_addr, d->count * d->index_size}; /* A364 */
+    const bool index_pref = g_pref_early && d->indexed && g_vertex_cache;
+    if (index_pref) __builtin_prefetch(&RangeFront(index_key));
     g_upload_failed = false;
     if (d->count > (4u << 20)) {
         g_stats.skipped_unsupported++;
@@ -9037,6 +9165,10 @@ extern "C" void gow3_dk_draw(const uint32_t* raw, const Gow3Draw* d) {
         g_rep_both += same[0] && same[1];
     }
     clock.Mark(PhaseProgram);
+    if (index_pref) { /* A364: the slot is here by now: its entry asked for (read in the vertex phase) */
+        const RangeFrontSlot& f = RangeFront(index_key);
+        if (f.entry && f.key == index_key) __builtin_prefetch(f.entry);
+    }
     if (g_skip_fx && p->effect >= EffectParticleDistortion && (g_skip_fx >> (p->effect - EffectParticleDistortion) & 1)) {
         g_fx_skipped++;
         return;
@@ -10129,6 +10261,12 @@ extern "C" void gow3_dk_set_vcache(const char* what, int value) {
     else if (!std::strcmp(what, "eqslope") && value >= 0 && value <= 16000) g_equal_slope = float(value) / 1000.f;
     else if (!std::strcmp(what, "zlimpa")) g_clear_draw_keeps_depth = value != 0; /* A353 */
     else if (!std::strcmp(what, "occldump")) g_occl_dump_req.store(value);
+    else if (!std::strcmp(what, "caudaleve")) g_tail_lite = value != 0; /* A363 */
+    else if (!std::strcmp(what, "codrodape")) g_code_footer = value != 0;
+    else if (!std::strcmp(what, "preup")) g_range_prefetch = value != 0;
+    else if (!std::strcmp(what, "cortes")) g_tail_lite = g_code_footer = g_range_prefetch = value != 0;
+    else if (!std::strcmp(what, "prefcedo")) g_pref_early = value != 0; /* A364 */
+    else if (!std::strcmp(what, "copiafundida")) g_fused_copy = value != 0; /* A365 */
     else if (!std::strcmp(what, "occlcheck")) g_occl_check = value != 0;
     else if (!std::strcmp(what, "occllearn")) g_occl_learn = value != 0;
     else if (!std::strcmp(what, "lightcull")) g_light_cull = value != 0;

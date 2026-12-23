@@ -21,10 +21,12 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
    Outro caminho para o mesmo sintoma, achado pelo GOW3rehooked (0f352fd, as issues #154 e #161 deles): uma troca
    de música feita enquanto o emissor está inativo, ou um emissor destruído, deixava a voz antiga sem ninguém para
    pará-la; `switch/source/som_emissor.c` para essas vozes com a função do próprio jogo (A359).
-3. **Desempenho em cenas pesadas**: a maior parte do jogo segura 30 FPS; lutas na cidade de Olímpia ficam em 26–28 e
-   cenas com muitos efeitos (a vista de Hades) caem para uns 20. Nas lutas o limite é a CPU da thread de GPU (gravar
-   cada draw custa ~13–16 µs; medido com o `gpuperfil`), não a GPU. O próximo passo grande é dividir a gravação dos
-   draws entre threads. A325 (memória do jogo em páginas de 2 MB) deu +3,8% numa cena parada limitada pela CPU;
+3. **Desempenho em cenas pesadas**: a maior parte do jogo segura 30 FPS; lutas na cidade de Olímpia ficavam em 26–28
+   (a do começo agora chega a ~30) e cenas com muitos efeitos (a vista de Hades) caem para uns 20. Nas lutas o limite é
+   a CPU da thread de GPU (gravar cada draw custa ~13–16 µs; medido com o `gpuperfil`), não a GPU. Dividir a gravação
+   entre threads não compensa (na luta não sobra núcleo livre); o caminho foi cortar trabalho de cada draw: A363–A365
+   (cortes pequenos, buscas adiantadas na memória e a cópia para o anel de upload numa passada) +5,8% na luta
+   (28,3 → 30,0 FPS na build pública). A325 (memória do jogo em páginas de 2 MB) deu +3,8% numa cena parada limitada pela CPU;
    A331 (o host ocioso acordado sem segurar a trava do HLE) +1,4% na caverna e +0,4 a +4% na luta. O giro curto na
    trava disputada ("tspin 5") deu +1% na caverna; falta medir na luta antes de virar padrão. No código traduzido:
    A334 (embaralhamentos como duas permutações) +0,4%, A336 (o spill sem zerar a metade de cima) +0,5 a +1,0% e A337

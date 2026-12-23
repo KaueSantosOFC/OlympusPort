@@ -294,6 +294,7 @@ static uint32_t s_index_type, s_index_size, s_num_instances = 1;
 #define FRAME_SHADERS 64
 static GnmFrameStats s_frame;
 static uint64_t s_frame_ps[FRAME_SHADERS];
+static uint64_t s_last_ps = ~0ull; /* A363: the previous draw's (most draws repeat it), the list not scanned */
 
 static void set_regs(uint32_t base, const uint32_t *p, uint32_t count) {
     uint32_t off = base + (p[0] & 0xffff);
@@ -327,6 +328,8 @@ static void record_draw(uint32_t op, const uint32_t *p) {
     }
     /* SPI_SHADER_PGM_LO_PS (SH 0x08): one entry per pixel shader used this frame */
     uint64_t ps = (uint64_t)s_sh_regs[0x08] << 8;
+    if (ps == s_last_ps) return;
+    s_last_ps = ps;
     for (uint32_t i = 0; i < s_frame.pixel_shaders; i++)
         if (s_frame_ps[i] == ps) return;
     if (s_frame.pixel_shaders < FRAME_SHADERS) s_frame_ps[s_frame.pixel_shaders++] = ps;
@@ -340,6 +343,7 @@ GnmFrameStats gnm_end_frame(void) {
     f.color0_info = s_ctx_regs[0x31c];
     f.viewport_xscale = s_ctx_regs[0x10f];
     memset(&s_frame, 0, sizeof(s_frame));
+    s_last_ps = ~0ull;
     return f;
 }
 

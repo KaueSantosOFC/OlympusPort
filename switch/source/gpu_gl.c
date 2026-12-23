@@ -546,7 +546,9 @@ void gpu_remote_command(const char *line) {
                sscanf(line, "burst %d", &v) == 1 || sscanf(line, "burstmin %d", &v) == 1 ||
                sscanf(line, "vgarlic %d", &v) == 1 || sscanf(line, "ubodedup %d", &v) == 1 || sscanf(line, "specmask %d", &v) == 1 ||
                sscanf(line, "zlimpa %d", &v) == 1 ||
-               sscanf(line, "skipfx %d", &v) == 1 || sscanf(line, "gpuperfil %d", &v) == 1) {
+               sscanf(line, "skipfx %d", &v) == 1 || sscanf(line, "gpuperfil %d", &v) == 1 ||
+               sscanf(line, "caudaleve %d", &v) == 1 || sscanf(line, "codrodape %d", &v) == 1 || sscanf(line, "preup %d", &v) == 1 ||
+               sscanf(line, "cortes %d", &v) == 1 || sscanf(line, "prefcedo %d", &v) == 1 || sscanf(line, "copiafundida %d", &v) == 1) {
         char what[16] = {0};
         sscanf(line, "%15s", what);
         if (s_dk) gow3_dk_set_vcache(what, v);
