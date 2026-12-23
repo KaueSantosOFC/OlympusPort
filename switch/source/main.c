@@ -979,11 +979,11 @@ int main(int argc, char* argv[]) {
             }
 
             /* Setup Guest Arguments for f_0x144060 (_start) */
-            static const char *guest_argv[] = {"/app0/eboot.bin", NULL};
+            extern const char *g_gow3_guest_argv[2]; /* hle_libc.c: getargc/getargv answer the same */
             struct {
                 uint64_t argc;
                 const char **argv;
-            } guest_params = { 1, guest_argv };
+            } guest_params = { 1, g_gow3_guest_argv };
             ctx.rdi = (uintptr_t)&guest_params;
             ctx.rsi = 0; /* exit callback */
 

@@ -2580,13 +2580,18 @@ static __attribute__((noinline)) void x64_dispatch_slow(X64Ctx *ctx, uint64_t ta
                Returns video handle (1) */
             ret_val = 1;
         } else if (import_idx == 216) {
-            /* 6kPnj51T62Y#libSceVideoOut: sceVideoOutGetResolutionStatus(handle, status) */
+            /* 6kPnj51T62Y#libSceVideoOut: sceVideoOutGetResolutionStatus(handle, status). The game writes 1920x1080
+             * into its own record right after (f_0x1f0c..); the rest of the record is filled as shadPS4 does (A357) */
             if (ctx->rsi) {
                 int32_t *res = (int32_t*)(uintptr_t)ctx->rsi;
+                memset(res, 0, 44);
                 res[0] = 1280; /* full_width */
                 res[1] = 720;  /* full_height */
                 res[2] = 1280; /* pane_width */
                 res[3] = 720;  /* pane_height */
+                *(uint64_t *)(res + 4) = 3; /* refresh_rate: SCE_VIDEO_OUT_REFRESH_RATE_59_94HZ */
+                const float inches = 50.0f; /* screen_size_in_inch; flags and reserved stay 0 */
+                memcpy(res + 6, &inches, 4);
             }
             ret_val = 0;
         } else if (import_idx == 102) {
@@ -2619,7 +2624,20 @@ static __attribute__((noinline)) void x64_dispatch_slow(X64Ctx *ctx, uint64_t ta
             }
             ret_val = 0;
         } else if (import_idx == 105) {
-            /* i6-sR91Wt-4#libSceVideoOut: sceVideoOutSetBufferAttribute */
+            /* i6-sR91Wt-4#libSceVideoOut: sceVideoOutSetBufferAttribute(attr, pixelFormat, tilingMode, aspectRatio,
+             * width, height, pitchInPixel) fills the 40-byte attribute the game then passes to RegisterBuffers (A357:
+             * it wrote nothing, so RegisterBuffers read stack leftovers; as shadPS4 video_out.cpp) */
+            uint32_t *attr = (uint32_t *)(uintptr_t)ctx->rdi;
+            if (attr) {
+                const uint64_t *stack = (const uint64_t *)(uintptr_t)ctx->rsp; /* [rsp] is the return address */
+                memset(attr, 0, 40);
+                attr[0] = (uint32_t)ctx->rsi; /* pixel format */
+                attr[1] = (uint32_t)ctx->rdx; /* tiling mode */
+                attr[2] = (uint32_t)ctx->rcx; /* aspect ratio */
+                attr[3] = (uint32_t)ctx->r8;  /* width */
+                attr[4] = (uint32_t)ctx->r9;  /* height */
+                attr[5] = (uint32_t)stack[1]; /* pitch in pixels */
+            }
             ret_val = 0;
         } else if (import_idx == 106) {
             /* w3BY+tAEiQY#libSceVideoOut: sceVideoOutRegisterBuffers(handle, start, addresses, count, attribute) */

@@ -105,6 +105,9 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
   draws do quadro anterior e cada quadro somava ao anterior, porque a função que o jogo chama para pôr a GPU no estado
   padrão (sceGnmDrawInitDefaultHardwareState200) não escrevia nada. Ela agora escreve a mesma sequência da biblioteca
   do PS4 (A356).
+- Imports que o jogo chamava sem implementação (strdup, getargc, getargv, munmap) e os atributos de vídeo
+  (sceVideoOutSetBufferAttribute, sceVideoOutGetResolutionStatus) feitos; a família sceLibcMspace* usa o heap do jogo
+  (A357).
 
 ## Resolvido desde a lista de 03/12
 

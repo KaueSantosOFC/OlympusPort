@@ -5764,3 +5764,24 @@ sessao compara.
   desligada ("blend 0" no trace do video), e os videos de abertura e da Pandora com Atena tambem. A funcao e chamada
   uma vez por command buffer (4096 chamadas para 3861 envios no mesmo trecho). No save do Reino de Hades a GPU fica
   em 29,5-30,0 ms por quadro, igual a antes. Nao muda o hash do tradutor nem o codigo do jogo.
+
+## 2026-12-23 — A357: os imports que o jogo chamava sem implementacao
+
+- Inventario dos 387 imports (os do jogo e os da libc.prx e da libSceFios2 ligadas): 35 da Fios2 rodam o codigo do
+  proprio modulo, 118 sao HLE por NID, 89 sao do runtime de PC, 81 ficam na cadeia de indices do x64ctx.c e 3 devolvem
+  memoria. Os sem tratador sao dados (o loader liga), imports que so a libc.prx usa (o codigo dela nao roda: o HLE
+  atende a libc) e a familia sceLibcMspace*, que so a tabela de substituicao do malloc do jogo chama (o malloc do HLE
+  nao passa por ela). Chamados de fato sem implementacao (as linhas "Stub chamada" de 30 logs): so getargc, getargv,
+  strdup e munmap (libScePosix). As 11 funcoes da GnmDriver conferem com o shadPS4.
+- hle_libc.c: getargc e getargv devolvem o argc/argv que o main.c passa ao _start (g_gow3_guest_argv; o jogo so le
+  opcoes com argc >= 2). strdup copia de verdade: um inicializador estatico copia "NULL", o nome padrao de alguns
+  registros, e guarda a copia como deslocamento de 32 bits a partir do campo; com o 0 do stub o nome saia vazio (no
+  console a copia fica a +506 MB da imagem, dentro do alcance). munmap devolve 0: o jogo chama
+  sceKernelReleaseDirectMemory logo depois para o mesmo bloco, e e ela que devolve a memoria, como no PS4. As
+  sceLibcMspace* usam o heap do jogo.
+- x64ctx.c: sceVideoOutSetBufferAttribute preenche o atributo (formato, tiling, aspecto, largura, altura, pitch),
+  como o shadPS4; o RegisterBuffers lia restos da pilha (o log mostrava 32x14, agora 1920x1080; a apresentacao do
+  deko3d nao usa esse tamanho). sceVideoOutGetResolutionStatus preenche o registro todo (taxa 59,94 Hz e tela de 50",
+  como o shadPS4; o jogo grava 1920x1080 no registro dele logo depois).
+- Console (save do Reino de Hades): "[HLE] 134 imports resolvidos por NID" (eram 118), nenhuma "Stub chamada",
+  imagem normal, GPU igual. Nao muda o hash do tradutor nem o codigo do jogo.

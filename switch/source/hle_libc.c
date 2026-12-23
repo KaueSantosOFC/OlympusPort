@@ -322,6 +322,99 @@ static uint64_t l_cxx_error(X64Ctx *ctx) {
 
 static uint64_t l_syserror_map(X64Ctx *ctx) { return (uint64_t)(uintptr_t)strerror((int)ctx->rdi); }
 
+/* ------------------------------------------------------------------------------------------
+ * A357: imports that had no implementation (the import stub answered 0)
+ * ------------------------------------------------------------------------------------------ */
+
+/* The process's argc and argv: main.c passes the same ones to _start */
+const char *g_gow3_guest_argv[2] = {"/app0/eboot.bin", NULL};
+
+/* getargc/getargv (libkernel): the game reads options from argv[1..] only when argc >= 2 */
+static uint64_t k_getargc(X64Ctx *ctx) { (void)ctx; return 1; }
+static uint64_t k_getargv(X64Ctx *ctx) { (void)ctx; return (uint64_t)(uintptr_t)g_gow3_guest_argv; }
+
+/* strdup: a static initializer copies "NULL", the default name of some engine records, and keeps the copy as a
+ * 32-bit offset from the record's field (field + offset = string). The stub's NULL made the offset 0, so the name
+ * read as the field's own zero bytes (an empty string) */
+static uint64_t l_strdup(X64Ctx *ctx) {
+    if (!guest_string(ctx->rdi)) return 0;
+    const char *s = (const char *)(uintptr_t)ctx->rdi;
+    const size_t n = strlen(s) + 1;
+    char *d = (char *)guest_heap_alloc(n, 16);
+    if (d) memcpy(d, s, n);
+    static int s_logged;
+    if (g_gow3_log_file && s_logged < 4) {
+        s_logged++;
+        const int64_t from_image = (int64_t)((uint64_t)(uintptr_t)d - ctx->image_base);
+        fprintf(g_gow3_log_file, "[LIBC] A357: strdup(\"%.40s\") -> 0x%llx (%+lld MB da imagem)\n", s,
+                (unsigned long long)(uintptr_t)d, (long long)(from_image / (1 << 20)));
+        gow3_log_flush();
+    }
+    return (uint64_t)(uintptr_t)d;
+}
+
+/* munmap (libScePosix): the game unmaps a direct memory block and then calls sceKernelReleaseDirectMemory for it
+ * (video decoder teardown, streaming pools). The release returns the block to the heap (x64ctx.c dmap_release), as
+ * on the PS4, where unmapping does not free the physical memory */
+static uint64_t k_munmap(X64Ctx *ctx) {
+    if (!ctx->rsi || (ctx->rdi & 0x3fff)) {
+        *hle_thread_errno() = EINVAL;
+        return (uint64_t)-1;
+    }
+    return 0;
+}
+
+/* sceLibcMspace*: the game's malloc replacement table (0x3f0970) calls these. The HLE malloc/free serve the game
+ * directly, so that path does not run; if it does, every mspace allocates from the same guest heap */
+static uint64_t l_mspace_create(X64Ctx *ctx) {
+    static uint64_t s_handle = 0x4d535031; /* a non-null handle when the caller gives no memory */
+    return ctx->rsi ? ctx->rsi : (uint64_t)(uintptr_t)&s_handle;
+}
+static uint64_t l_mspace_malloc(X64Ctx *ctx) { return (uint64_t)(uintptr_t)guest_heap_alloc(ctx->rsi ? ctx->rsi : 16, 16); }
+static uint64_t l_mspace_free(X64Ctx *ctx) { guest_heap_free((void *)(uintptr_t)ctx->rsi); return 0; }
+static uint64_t l_mspace_calloc(X64Ctx *ctx) {
+    const uint64_t n = ctx->rsi, size = ctx->rdx;
+    if (size && n > UINT64_MAX / size) return 0;
+    return (uint64_t)(uintptr_t)guest_heap_alloc(n * size ? n * size : 16, 16); /* the guest heap hands out zeroes */
+}
+static uint64_t l_mspace_realloc(X64Ctx *ctx) {
+    return (uint64_t)(uintptr_t)guest_heap_realloc((void *)(uintptr_t)ctx->rsi, ctx->rdx ? ctx->rdx : 16);
+}
+static uint64_t l_mspace_memalign(X64Ctx *ctx) {
+    return (uint64_t)(uintptr_t)guest_heap_alloc(ctx->rdx ? ctx->rdx : 16, ctx->rsi > 16 ? ctx->rsi : 16);
+}
+static uint64_t l_mspace_posix_memalign(X64Ctx *ctx) { /* (msp, out, alignment, size) */
+    void *p = guest_heap_alloc(ctx->rcx ? ctx->rcx : 16, ctx->rdx > 16 ? ctx->rdx : 16);
+    if (ctx->rsi) *(uint64_t *)(uintptr_t)ctx->rsi = (uint64_t)(uintptr_t)p;
+    return p ? 0 : ENOMEM;
+}
+static uint64_t l_mspace_reallocalign(X64Ctx *ctx) { /* (msp, ptr, size, alignment) */
+    void *old = (void *)(uintptr_t)ctx->rsi;
+    const size_t size = ctx->rdx ? ctx->rdx : 16;
+    void *p = guest_heap_alloc(size, ctx->rcx > 16 ? ctx->rcx : 16);
+    if (p && old) {
+        const size_t had = guest_heap_usable_size(old);
+        memcpy(p, old, had && had < size ? had : size);
+        guest_heap_free(old);
+    }
+    return (uint64_t)(uintptr_t)p;
+}
+uint64_t gow3_guest_heap_bytes(void); /* x64ctx.c */
+static uint64_t l_mspace_stats(X64Ctx *ctx) { /* (msp, SceLibcMallocManagedSize *) */
+    uint8_t *s = (uint8_t *)(uintptr_t)ctx->rsi;
+    if (!s) return (uint64_t)-1;
+    const uint64_t used = gow3_guest_heap_bytes();
+    memset(s, 0, 40);
+    *(uint16_t *)s = 40;        /* size */
+    *(uint16_t *)(s + 2) = 1;   /* version */
+    memcpy(s + 8, &used, 8);    /* maxSystemSize */
+    memcpy(s + 16, &used, 8);   /* currentSystemSize */
+    memcpy(s + 24, &used, 8);   /* maxInuseSize */
+    memcpy(s + 32, &used, 8);   /* currentInuseSize */
+    return 0;
+}
+static uint64_t l_mspace_usable_size(X64Ctx *ctx) { return guest_heap_usable_size((void *)(uintptr_t)ctx->rdi); }
+
 #define BOTH(nid, fn) {nid "#libc", fn}, {nid "#libSceLibcInternal", fn}
 const HleExport g_hle_libc_exports[] = {
     BOTH("tcVi5SivF7Q", l_sprintf),
@@ -352,5 +445,22 @@ const HleExport g_hle_libc_exports[] = {
     BOTH("-Bl9-SZ2noc", l_noop),            /* std::_Winit::_Winit */
     BOTH("kxXCvcat1cM", l_noop),            /* std::ios_base::Init::~Init */
     BOTH("Uw3OTZFPNt4", l_noop),            /* std::_Winit::~_Winit */
+    /* A357 */
+    {"iKJMWrAumPE#libkernel", k_getargc},
+    {"FJmglmTMdr4#libkernel", k_getargv},
+    {"UqDGjXA5yUM#libScePosix", k_munmap},
+    BOTH("g7zzzLDYGw0", l_strdup),
+    BOTH("-hn1tcVHq5Q", l_mspace_create),
+    BOTH("W6SiVSiCDtI", l_noop),            /* sceLibcMspaceDestroy */
+    BOTH("OJjm-QOIHlI", l_mspace_malloc),
+    BOTH("Vla-Z+eXlxo", l_mspace_free),
+    BOTH("LYo3GhIlB38", l_mspace_calloc),
+    BOTH("gigoVHZvVPE", l_mspace_realloc),
+    BOTH("iF1iQHzxBJU", l_mspace_memalign),
+    BOTH("qWESlyXMI3E", l_mspace_posix_memalign),
+    BOTH("p6lrRW8-MLY", l_mspace_reallocalign),
+    BOTH("mfHdJTIvhuo", l_mspace_stats),     /* sceLibcMspaceMallocStats */
+    BOTH("k04jLXu3+Ic", l_mspace_stats),     /* sceLibcMspaceMallocStatsFast */
+    BOTH("fEoW6BJsPt4", l_mspace_usable_size),
 };
 const uint64_t g_hle_libc_export_count = sizeof(g_hle_libc_exports) / sizeof(g_hle_libc_exports[0]);
