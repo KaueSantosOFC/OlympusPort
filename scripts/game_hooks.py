@@ -30,6 +30,9 @@ DECL_LISTA = ("typedef struct { uint64_t done, r12, rax; } gow3_ret3; extern vol
 DECL_MARCA = ("typedef struct { uint64_t done, rax; } gow3_ret2; extern volatile int g_gow3_nmarca; "
               "gow3_ret2 gow3_marca_esferas(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, float, float, float, float, uint64_t, uint64_t); "
               "void gow3_marca_esferas_ret(uint64_t, uint64_t); /* native_cull.c */")
+DECL_LUZ = ("extern volatile int g_gow3_nluz; "
+            "uint64_t gow3_luzes(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, float, float, float, float); "
+            "void gow3_luzes_passou(uint64_t, uint64_t); /* native_cull.c */")
 DECL_ANIM = "struct X64Ctx; void gow3_anim_espera(struct X64Ctx *ctx, int onde); /* anim_espera.c */"
 
 DECL_CONTADOR = "uint8_t gow3_contador(uint64_t ctx); void gow3_contador_zera(uint64_t ctx); void gow3_contador_fim(uint64_t ctx); /* som_contador.c */"
@@ -272,6 +275,30 @@ HOOKS = [
         "new": "L_0x1c485a:\n    if (__builtin_expect(g_gow3_nmarca == 2, 0)) gow3_marca_esferas_ret(R_rsp, R_rax); /* gow3 hook: nmarca 2 */\n"
                "    ctx->rip = *(uint64_t*)R_rsp; R_rsp += 8;",
         "decl": DECL_MARCA,
+    },
+    {
+        # A335: f_0x1fcf30's loop over the lights; those that fail the grid box test skipped natively (native_cull.c)
+        "name": "luzes contra a grade (0x1fdc60)",
+        "label": "L_0x1fdc60:",
+        "old": "L_0x1fdc60:\n    R_r9 = (uint64_t)(uint32_t)(((uint32_t)R_rbx));",
+        "new": "L_0x1fdc60:\n    /* gow3 hook (scripts/game_hooks.py): the lights that fail the test skipped natively (native_cull.c) */\n"
+               "    if (g_gow3_nluz) {\n"
+               "        const xv_u32 gow3_o = (xv_u32)(V14);\n"
+               "        const uint64_t gow3_i = gow3_luzes(R_rbx, R_rdx, R_r10, R_r8, R_rdi, R_r14, R_rsp, IMG, XV_f32(gow3_o)[0],\n"
+               "                                           XV_f32(gow3_o)[1], XV_f32(gow3_o)[2], XV_f32(gow3_o)[3]);\n"
+               "        R_rdx += (gow3_i - R_rbx) * 16;\n"
+               "        R_rbx = gow3_i;\n"
+               "    }\n"
+               "    R_r9 = (uint64_t)(uint32_t)(((uint32_t)R_rbx));",
+        "decl": DECL_LUZ,
+    },
+    {
+        "name": "luzes contra a grade: comparacao no caminho de quem passa (0x1fdd0e)",
+        "label": "L_0x1fdd0e:",
+        "old": "L_0x1fdd0e:\n    *(uint32_t*)(X64_ADDR(R_rsp + 0x220ULL, 0x1fdd0e)) = ((uint32_t)R_rcx);",
+        "new": "L_0x1fdd0e:\n    if (__builtin_expect(g_gow3_nluz == 2, 0)) gow3_luzes_passou(R_rsp, R_rbx); /* gow3 hook: nluz 2 */\n"
+               "    *(uint32_t*)(X64_ADDR(R_rsp + 0x220ULL, 0x1fdd0e)) = ((uint32_t)R_rcx);",
+        "decl": DECL_LUZ,
     },
     {
         # log 209, from GOW3rehooked (FillColorLattice): the colour LUT's 32 jobs of f_0x1e08c0 only

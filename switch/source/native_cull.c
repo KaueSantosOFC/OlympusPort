@@ -75,20 +75,24 @@ static inline float fbits(uint32_t u) {
 }
 
 /* ---- statistics (1 call in 64 by the counter's low bits: nothing shared written by the others) ---- */
-enum { F_BONES, F_SPHERES, F_TALLY, F_LIST, F_MARK, F_COUNT };
+enum { F_BONES, F_SPHERES, F_TALLY, F_LIST, F_MARK, F_LIGHT, F_COUNT };
 static const char *const s_name[F_COUNT] = {"f_0x204e00 (esferas dos ossos)", "f_0x2050d0 (culling das esferas)",
                                             "f_0x2e2690 (conta as entradas que tocam o modelo)",
                                             "f_0x20e910, laco 0x20f4a0 (lista as entradas)",
-                                            "f_0x1c4690 (marca as entradas que tocam cada esfera)"};
+                                            "f_0x1c4690 (marca as entradas que tocam cada esfera)",
+                                            "f_0x1fcf30, laco 0x1fdc60 (luzes contra a grade)"};
 static const char *const s_items_name[F_COUNT] = {"grupos / ossos", "esferas A / B", "entradas / contadas", "entradas / na lista",
-                                                  "entradas / marcadas"};
+                                                  "entradas / marcadas", "luzes puladas / testadas"};
 /* A327: f_0x2e2690 and f_0x20e910's loop; 0 translated, 1 native, 2 both compared */
 volatile int g_gow3_nlista = 1;
 void gow3_set_nlista(int mode) { g_gow3_nlista = mode < 0 ? 0 : mode > 2 ? 2 : mode; }
 /* A329: f_0x1c4690; 0 translated, 1 native, 2 both compared */
 volatile int g_gow3_nmarca = 1;
 void gow3_set_nmarca(int mode) { g_gow3_nmarca = mode < 0 ? 0 : mode > 2 ? 2 : mode; }
-static const char *const s_cmd[F_COUNT] = {"ncull", "ncull", "nlista", "nlista", "nmarca"};
+/* A335: f_0x1fcf30's loop over the lights at 0x1fdc60; 0 translated, 1 native, 2 both compared */
+volatile int g_gow3_nluz = 1;
+void gow3_set_nluz(int mode) { g_gow3_nluz = mode < 0 ? 0 : mode > 2 ? 2 : mode; }
+static const char *const s_cmd[F_COUNT] = {"ncull", "ncull", "nlista", "nlista", "nmarca", "nluz"};
 static uint64_t s_calls[F_COUNT], s_items[F_COUNT], s_items2[F_COUNT], s_native_ticks[F_COUNT], s_orig_ticks[F_COUNT],
     s_orig_calls[F_COUNT], s_checked[F_COUNT], s_diff[F_COUNT], s_nan_only[F_COUNT], s_skipped[F_COUNT], s_since;
 static int s_logged_diffs;
@@ -106,7 +110,7 @@ static void report(void) {
         const int len = snprintf(line, sizeof(line),
                                  "[NATIVO] %s, %s %d: %llu chamadas medidas (modo 1: 1 em 64), %.1f / %.1f por chamada (%s), nativo %.2f "
                                  "us/chamada, traduzido %.2f us/chamada (%llu medidas); comparadas %llu, divergentes %llu, so no NaN %llu, puladas %llu\n",
-                                 s_name[f], s_cmd[f], f < F_TALLY ? g_gow3_ncull : f < F_MARK ? g_gow3_nlista : g_gow3_nmarca,
+                                 s_name[f], s_cmd[f], f < F_TALLY ? g_gow3_ncull : f < F_MARK ? g_gow3_nlista : f == F_MARK ? g_gow3_nmarca : g_gow3_nluz,
                                  (unsigned long long)c, c ? (double)s_items[f] / (double)c : 0.0,
                                  c ? (double)s_items2[f] / (double)c : 0.0, s_items_name[f],
                                  c ? s_native_ticks[f] * us / (double)c : 0.0,
@@ -683,3 +687,121 @@ gow3_ret2 gow3_marca_esferas(uint64_t rdi, uint64_t rsi, uint64_t rdx, uint64_t 
     return r;
 }
 void gow3_marca_esferas_ret(uint64_t rsp, uint64_t rax) { check_ret(F_MARK, rsp, (uint32_t)rax); }
+
+/* ---- A335: f_0x1fcf30's loop over the lights at 0x1fdc60 ---- */
+
+/* Light i (bit i of the byte array at r8 + rdi, its sphere x, y, z, radius at rdx) is tested against the grid's box: the
+   centre through the matrix at r14 (rows m0..m3: x*m0 + y*m1 summed, then z*m2 + that, then + m3, as the x86 code adds
+   them), the box centre -+ radius less the grid origin (xmm14), the low corner raised to 0 (maxps with zero), the high
+   one lowered to the grid's extent (minps with [rsp + 0x1c0]); it passes when the extent left is above 0 in x, y and z
+   (the fourth lane is the constant at 0x35e448, above 0 too). A light that fails leaves nothing in memory, only
+   registers the next tested light sets again; a light that passes goes into the cells (the grid call or the inline
+   loop), which stays translated. The test is the same float operations as the x86 code's (no fused multiply-add);
+   maxps/minps pick the operands as x86 does, which decides whether a NaN gets through. Console (Olympia): "nluz 2"
+   compared 69235855 lights with 0 divergences; 0.24-0.31 us per call native; +0.5% fps in the cave (52.93 against
+   52.67, same session), the fight the same (29.28 against 29.30). */
+static inline int light_passes(const float *sphere, const float32x4_t m[4], float32x4_t origin, float32x4_t extent, int fourth) {
+    const float32x4_t s = vld1q_f32(sphere);
+    float32x4_t c = vmulq_f32(vdupq_laneq_f32(s, 0), m[0]);
+    c = vaddq_f32(c, vmulq_f32(vdupq_laneq_f32(s, 1), m[1]));
+    c = vaddq_f32(vmulq_f32(vdupq_laneq_f32(s, 2), m[2]), c);
+    c = vaddq_f32(c, m[3]);
+    const float32x4_t r = vdupq_laneq_f32(s, 3);
+    const float32x4_t lo = x86_max(vsubq_f32(vsubq_f32(c, r), origin), vdupq_n_f32(0.0f));
+    const float32x4_t hi = x86_min(vsubq_f32(vaddq_f32(r, c), origin), extent);
+    const uint32x4_t open = vcltq_f32(vdupq_n_f32(0.0f), vsubq_f32(hi, lo));
+    return fourth && vgetq_lane_u32(open, 0) && vgetq_lane_u32(open, 1) && vgetq_lane_u32(open, 2);
+}
+
+static inline int light_bit(const uint8_t *bits, uint64_t rdi, uint32_t i) {
+    return bits[(uint64_t)(i >> 3) + rdi] >> (i & 7) & 1;
+}
+
+typedef struct {
+    float32x4_t m[4], origin, extent;
+    int fourth;
+} LightTest;
+
+static void light_setup(LightTest *t, uint64_t r14, uint64_t rsp, uint64_t img, float o0, float o1, float o2, float o3) {
+    for (int k = 0; k < 4; k++) t->m[k] = vld1q_f32((const float *)(uintptr_t)(r14 + 16 * k));
+    const float o[4] = {o0, o1, o2, o3};
+    t->origin = vld1q_f32(o);
+    t->extent = vld1q_f32((const float *)(uintptr_t)(rsp + 0x1c0));
+    float c;
+    memcpy(&c, (const void *)(uintptr_t)(img + 0x35e448), 4);
+    t->fourth = 0.0f < c;
+}
+
+/* "nluz 2": per guest rsp, the light this side decided on and whether the translated code reached its passing path */
+#define LIGHT_SLOTS 16
+typedef struct {
+    uint64_t rsp;
+    uint32_t index, passed;
+    int expect;
+} LightCheck;
+static LightCheck s_light[LIGHT_SLOTS];
+static unsigned s_light_next;
+
+static void light_verdict(LightCheck *c) {
+    const int translated = c->passed == c->index;
+    s_checked[F_LIGHT]++;
+    if (translated == c->expect) return;
+    s_diff[F_LIGHT]++;
+    if (s_logged_diffs++ < 12) {
+        char line[256];
+        const int len = snprintf(line, sizeof(line), "[NATIVO] %s divergente: luz %u, traduzido %s, nativo %s\n", s_name[F_LIGHT],
+                                 c->index, translated ? "passa" : "nao passa", c->expect ? "passa" : "nao passa");
+        log_line(line, len);
+    }
+}
+
+/* at 0x1fdc60 (ebx the light, rdx its sphere, r10d the end): the light the translated code goes on with. Mode 1: the
+   next one at or after ebx that passes, or, when none does, the last one with its bit set (so the translated code tests
+   it again and leaves the xmm registers as the x86 code does) or the last one. Mode 2: ebx, the decision kept for the
+   check at the passing path (gow3_luzes_passou) */
+uint64_t gow3_luzes(uint64_t rbx, uint64_t rdx, uint64_t r10, uint64_t r8, uint64_t rdi, uint64_t r14, uint64_t rsp, uint64_t img,
+                    float o0, float o1, float o2, float o3) {
+    const int mode = g_gow3_nluz;
+    const uint32_t first = (uint32_t)rbx, end = (uint32_t)r10;
+    if (!mode || first >= end) return rbx;
+    const uint8_t *bits = (const uint8_t *)(uintptr_t)r8;
+    const float *spheres = (const float *)(uintptr_t)rdx;
+    LightTest t;
+    light_setup(&t, r14, rsp, img, o0, o1, o2, o3);
+    uint64_t t0;
+    const int timed = sampled_mode(&t0, mode);
+    if (mode == 2) {
+        const int expect = light_bit(bits, rdi, first) && light_passes(spheres, t.m, t.origin, t.extent, t.fourth);
+        mutexLock(&s_stat_lock);
+        LightCheck *c = NULL;
+        for (int k = 0; k < LIGHT_SLOTS && !c; k++)
+            if (s_light[k].rsp == rsp) c = &s_light[k];
+        if (c && c->index + 1 == first) light_verdict(c); /* the previous light of this loop */
+        if (!c) c = &s_light[s_light_next++ % LIGHT_SLOTS];
+        c->rsp = rsp, c->index = first, c->passed = UINT32_MAX, c->expect = expect;
+        if (timed) s_calls[F_LIGHT]++, s_items2[F_LIGHT]++, s_native_ticks[F_LIGHT] += armGetSystemTick() - t0;
+        mutexUnlock(&s_stat_lock);
+        return rbx;
+    }
+    uint32_t i = first, last_tested = UINT32_MAX, tested = 0;
+    for (; i + 1 < end; i++) {
+        if (!light_bit(bits, rdi, i)) continue;
+        tested++;
+        if (light_passes(spheres + 4 * (i - first), t.m, t.origin, t.extent, t.fourth)) break;
+        last_tested = i;
+    }
+    if (i + 1 >= end && last_tested != UINT32_MAX && !light_bit(bits, rdi, end - 1)) i = last_tested;
+    if (timed) count(F_LIGHT, t0, i - first, tested);
+    return i;
+}
+
+/* at 0x1fdd0e, the passing path (ebx the light), in mode 2 */
+void gow3_luzes_passou(uint64_t rsp, uint64_t rbx) {
+    mutexLock(&s_stat_lock);
+    for (int k = 0; k < LIGHT_SLOTS; k++)
+        if (s_light[k].rsp == rsp) {
+            s_light[k].passed = (uint32_t)rbx;
+            break;
+        }
+    mutexUnlock(&s_stat_lock);
+}

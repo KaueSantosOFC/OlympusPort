@@ -194,8 +194,30 @@ static inline void xv_st(uint64_t addr, xv128 v, int n) {
     else if (n == 8) *(xv_u64_ma *)(uintptr_t)addr = ((xv_u64)v)[0];
     else *(xv_u32_ma *)(uintptr_t)addr = v[0];
 }
-/* a context register from / to its local: the upper 128 bits read as zero (VEX semantics) */
+/* a context register from / to its local (the low 128 bits). A336: the store no longer clears the upper 128 bits. Only
+ * functions that never touch bits above 127 keep vector registers in locals (promote_regs.py fits_128), and they spill
+ * them at their calls and exits with this; the functions that use AVX-256 work on ctx->vec directly and write a ymm
+ * register in full before reading its upper half. The only reader of an upper half left by a spill would be code
+ * reading a ymm register's upper half after a call (every ymm register is caller-saved in the SysV ABI) or an
+ * argument's (a __m256 argument comes from a caller that uses AVX-256, so on ctx->vec). The two zero stores were
+ * 645 of 3734 samples of the calls' spills and reloads (the game threads, Olympia, 2026-12-19). */
 static inline xv128 xv_ctx_ld(const X64Vec *v) { return *(const xv128_ma *)v; }
-static inline void xv_ctx_st(X64Vec *v, xv128 x) { *(xv128_ma *)v = x; v->u64[2] = 0; v->u64[3] = 0; }
+static inline void xv_ctx_st(X64Vec *v, xv128 x) { *(xv128_ma *)v = x; }
+
+/* A338: the hottest pure imports called from the translated code's own locals (scripts/import_calls.py), without the
+ * context stores, the dispatcher and the reloads. g_imp_direct[i] is 1 once x64_dispatch has classed import i (its
+ * first call) as the very function these do the work of, and while "impfast" is on; 0, the call site keeps its
+ * original path. Each does what that function does with the same arguments (x64ctx.c, hle_libc.c). */
+extern uint8_t g_imp_direct[X64_MAX_IMPORTS];
+uint64_t x64_imp_memcpy(uint64_t dst, uint64_t src, uint64_t n);
+uint64_t x64_imp_memmove(uint64_t dst, uint64_t src, uint64_t n);
+uint64_t x64_imp_memset(uint64_t dst, uint64_t c, uint64_t n);
+uint64_t x64_imp_strlen(uint64_t s);
+xv128 x64_imp_fsin(xv128 x, uint64_t qoff); /* _FSin: lane 0 the result, lanes 1-3 zero */
+xv128 x64_imp_acosf(xv128 x); /* these: lane 0 the result, lanes 1-3 kept */
+xv128 x64_imp_asinf(xv128 x);
+xv128 x64_imp_atanf(xv128 x);
+xv128 x64_imp_expf(xv128 x);
+xv128 x64_imp_atan2f(xv128 y, xv128 x);
 
 #endif

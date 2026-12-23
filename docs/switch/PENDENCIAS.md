@@ -26,7 +26,12 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
    cada draw custa ~13–16 µs; medido com o `gpuperfil`), não a GPU. O próximo passo grande é dividir a gravação dos
    draws entre threads. A325 (memória do jogo em páginas de 2 MB) deu +3,8% numa cena parada limitada pela CPU;
    A331 (o host ocioso acordado sem segurar a trava do HLE) +1,4% na caverna e +0,4 a +4% na luta. O giro curto na
-   trava disputada ("tspin 5") deu +1% na caverna; falta medir na luta antes de virar padrão.
+   trava disputada ("tspin 5") deu +1% na caverna; falta medir na luta antes de virar padrão. No código traduzido:
+   A334 (embaralhamentos como duas permutações) +0,4%, A336 (o spill sem zerar a metade de cima) +0,5 a +1,0% e A337
+   (as chamadas sem o rip e com um contador só) +1,4% e A338 (os imports puros mais chamados direto dos registros)
+   +1,5%, todos na caverna; o código do jogo ficou 9% menor. Na thread de GPU: A342 (o estágio de pixel mantém as
+   ligações quando só ele se repete, "psrapido") +1,4% e A343 (o programa do draw anterior sem a busca e a
+   especialização, "progrep") +2,3%, na luta.
 4. **Shaders sem o cache do [Y]**: cada efeito novo trava um pouco na primeira vez que aparece. Com o cache, o contrato
    de variantes prevê ~99% dos programas; o resto (formato do stream de algumas malhas, modos mistos de passe) ainda
    compila durante o jogo.
@@ -56,8 +61,8 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
 13. Divisão do lock do HLE (item 4 do plano de CPU).
 14. PGO de novo.
 15. Cache DKSH comprimido com dicionário (~6x menor no SD).
-16. Nativos do módulo de ladrilhos: f_0x1fc7c0 feita (A324, +1,3 a +1,9% na luta de Olímpia); faltam f_0x1fcf30
-    (o laço que chama a f_0x1fc7c0, ~3% das threads do jogo) e f_0x1fcab0 (pouco tempo). Culling por modelo:
+16. Nativos do módulo de ladrilhos: f_0x1fc7c0 feita (A324, +1,3 a +1,9% na luta de Olímpia); da f_0x1fcf30, o laço
+    das luzes contra a grade (A335, +0,5% na caverna, igual na luta); falta a f_0x1fcab0 (pouco tempo). Culling por modelo:
     f_0x204e00 e f_0x2050d0 (com a f_0x205ac0) feitas (A326, +1,2% na caverna com a main no limite, +2,2% na luta);
     a contagem f_0x2e2690 e o laço 0x20f4a0 da f_0x20e910 feitos (A327, +0,4 a +0,9% na caverna); a f_0x1c4690 feita
     (A329, +1,0% na caverna). Ficam a f_0x20e130, a f_0x1e85d0, a f_0x1bafe0 e a f_0x1c52c0 (o tempo delas é espera de

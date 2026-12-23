@@ -86,11 +86,13 @@ typedef struct X64Ctx {
      * global counter, incremented by every loop of every thread, bounced its cache line between
      * the cores on each iteration (log 212: the back-edges were 66% of f_0x1e3840's samples) */
     uint32_t spin_counter;
-    uint32_t preempt_tick; /* guest calls since the last preemption check (per thread, log 214) */
-    /* the last 32 targets this thread dispatched (crash reports, the watchdog): one global history
-     * written by every call of every thread bounced its cache line between the cores (log 214:
+    /* guest calls of this thread (log 214): every 256 a preemption check, and the slot of the last one in rva_hist (A337:
+     * one counter for both, where a second index cost each call a load and a store) */
+    uint32_t preempt_tick;
+    uint32_t leaf_tick; /* the same count for the inlined leaves (X64_LEAF_TICK), which do not enter rva_hist */
+    /* the last 32 targets this thread dispatched (crash reports, the watchdog), the newest at preempt_tick & 31: one
+     * global history written by every call of every thread bounced its cache line between the cores (log 214:
      * x64_dispatch 6.4% of all samples in fights) */
-    uint32_t rva_idx;
     uint64_t rva_hist[32];
 } X64Ctx;
 
@@ -143,14 +145,17 @@ void* gow3_heap_alloc_block(size_t sz, size_t align);
 /* the dispatch history (oldest first, i = 0..31) of the calling guest thread, of the main thread
  * elsewhere (watchdog); a counter that grows while guest code runs */
 uint64_t x64_rva_hist(int i);
-/* every 256 guest calls of a thread (x64ctx.c) */
+/* every 256 guest calls of a thread, and every 256 inlined leaves (x64ctx.c) */
 void x64_preempt_point(X64Ctx *ctx);
+void x64_preempt_leaf(X64Ctx *ctx);
 /* a call with a constant target to a recompiled function of the game (scripts/direct_calls.py,
- * log 214): x64_dispatch's fast path without the lookup and the call through a pointer */
+ * log 214): x64_dispatch's fast path without the lookup and the call through a pointer. A337: no ctx->rip store (only
+ * printed, and this one an RVA where the readers expect an address) and one counter for the history and the
+ * preemption check: the call bookkeeping was ~730 of the 2087 samples of the call sequences (Olympia, 2026-12-19) */
 #define X64_CALL_DIRECT(ctx, rva, fn) do { \
-        (ctx)->rip = (rva); \
-        (ctx)->rva_hist[(ctx)->rva_idx++ & 31] = (rva); \
-        if (__builtin_expect((++(ctx)->preempt_tick & 0xFF) == 0, 0)) x64_preempt_point(ctx); \
+        const uint32_t x64_tick_ = ++(ctx)->preempt_tick; \
+        (ctx)->rva_hist[x64_tick_ & 31] = (rva); \
+        if (__builtin_expect((x64_tick_ & 0xFF) == 0, 0)) x64_preempt_point(ctx); \
         fn(ctx); \
     } while (0)
 /* the preemption count X64_CALL_DIRECT keeps, for a call replaced by an inlined copy of a leaf (scripts/inline_leaves.py).
@@ -158,7 +163,7 @@ void x64_preempt_point(X64Ctx *ctx);
  * counter through f_0x1a1500 (0x185510) never gave host 2 up without it, and brbDriver, pinned there, did not start for
  * ~10 s (A279 boot crash in f_0x266a40, 2026-12-07) */
 #define X64_LEAF_TICK(ctx) do { \
-        if (__builtin_expect((++(ctx)->preempt_tick & 0xFF) == 0, 0)) x64_preempt_point(ctx); \
+        if (__builtin_expect((++(ctx)->leaf_tick & 0xFF) == 0, 0)) x64_preempt_leaf(ctx); \
     } while (0)
 extern volatile uint32_t g_x64_progress;
 void gow3_log_flush(void);

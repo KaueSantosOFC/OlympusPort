@@ -596,6 +596,11 @@ void gpu_remote_command(const char *line) {
         gow3_set_nmarca(v);
         if (g_gow3_log_file)
             fprintf(g_gow3_log_file, "[CMD] nmarca %d (f_0x1c4690: 0 traduzida, 1 nativa, 2 as duas comparadas)\n", v);
+    } else if (sscanf(line, "nluz %d", &v) == 1) {
+        extern void gow3_set_nluz(int mode); /* native_cull.c (A335) */
+        gow3_set_nluz(v);
+        if (g_gow3_log_file)
+            fprintf(g_gow3_log_file, "[CMD] nluz %d (laco das luzes da f_0x1fcf30: 0 traduzido, 1 nativo, 2 os dois comparados)\n", v);
     } else if (sscanf(line, "ncull %d", &v) == 1) {
         extern void gow3_set_ncull(int mode); /* native_cull.c (A326) */
         gow3_set_ncull(v);
@@ -869,6 +874,12 @@ void gpu_remote_command(const char *line) {
     } else if (sscanf(line, "drawfast %d", &v) == 1) {
         extern void gow3_dk_set_draw_fast(int on);
         if (s_dk) gow3_dk_set_draw_fast(v);
+    } else if (sscanf(line, "psrapido %d", &v) == 1) {
+        extern void gow3_dk_set_ps_fast(int on); /* A342 */
+        if (s_dk) gow3_dk_set_ps_fast(v);
+    } else if (sscanf(line, "progrep %d", &v) == 1) {
+        extern void gow3_dk_set_prog_repeat(int on); /* A343 */
+        if (s_dk) gow3_dk_set_prog_repeat(v);
     } else if (sscanf(line, "occlkey %d", &v) == 1) {
         extern void gow3_dk_set_occl_key(int depth_in_key, int repeat);
         if (s_dk) gow3_dk_set_occl_key(v, -1);

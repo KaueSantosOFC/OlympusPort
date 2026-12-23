@@ -707,6 +707,45 @@ uint64_t g_rep_draws = 0, g_rep_program = 0, g_rep_vs = 0, g_rep_ps = 0, g_rep_b
  * draws a frame in Hades) */
 bool g_draw_fast = true; /* A266: on by default (A265: with the ATRAC9 queue on core 1, +6.4% in the Pos050 fight) */
 uint64_t g_bind_epoch = 1, g_fast_draws = 0, g_fast_vtx_rebinds = 0;
+/* psrapido (A342, live_cmd "psrapido 0|1"): drawfast for the pixel stage alone. In the Olympia fight 54% of the
+ * ~2070 draws a frame repeat the previous draw's program and pixel user data, but only 27% both stages (14% went
+ * fast): the others rebound the pixel stage's buffers and textures to the same thing (the GPU thread at 31.6 ms a
+ * frame, the limit there). The pixel stage keeps its bindings when the program, its user data, the viewport, the
+ * draw scale, the bind epoch, the texture cache's generations and the number of targets are those of the last
+ * draw that bound it, that bind was pure (no target, compute image or texture not loaded yet: what the texture
+ * memo calls storable) and the stage writes no buffer. The same data as bound: UploadShared keys a frame's
+ * copies by address and size, so the same V#s already gave the same copies. */
+bool g_ps_fast = true;
+uint64_t g_ps_fast_draws = 0;
+bool g_last_tex_pure = false; /* the last BindStageTextures bound nothing that changes between draws */
+struct PsBound {
+    const void* program = nullptr;
+    const void* info = nullptr; /* the program's pixel stage, and its number: not another program at the same address */
+    unsigned number = 0;
+    uint32_t ud[16] = {};
+    uint32_t n = 0;
+    uint64_t epoch = 0, tex_gen = 0, front_gen = 0, map_gen = 0;
+    size_t targets = 0;
+    float vp[4] = {};
+    float scale = 0.f;
+    bool valid = false;
+};
+PsBound g_ps_bound;
+/* progrep (A343, live_cmd "progrep 0|1"): the previous draw's program when its key (the stages' addresses, rect, the
+ * pixel stage's output formats) and the user data of both stages are the same, in the same bind epoch (a frame at
+ * most) with the same flags of the specialization: GetProgram's FindProgram and ProgramSpec skipped, with the latter
+ * the SRT walk of both stages (RefreshFlatBuf; BindStageBuffers walks a stage it binds, drawfast and psrapido bind
+ * none). The specialization reads descriptor words through the user data, which a frame reads once per address
+ * (UploadShared). Programs are never deleted. */
+bool g_prog_repeat = true;
+uint64_t g_prog_repeats = 0;
+struct ProgRepeat {
+    void* p = nullptr;
+    uint64_t vs = 0, ps = 0, targets = 0, epoch = 0, info_epoch = 0;
+    uint32_t ud[2][16] = {}, n[2] = {}, flags = 0;
+    bool rect = false;
+};
+ProgRepeat g_prog_last;
 bool g_occl_key_depth = true, g_occl_repeat_ok = true;
 /* live_cmd.txt "occlgroup 0|1" (log 216): a mesh drawn more than once in the pre-pass (copies placed
  * in the scene) was "ambiguous" and its main pass draws never conditioned (253 of 828 EQUAL draws a
@@ -4171,8 +4210,8 @@ DkProgram* FindProgram(const ProgramKey& key) {
     return sl.p;
 }
 
-DkProgram* GetProgram(const Regs& regs, uint64_t vs_addr, uint64_t ps_addr, bool rect) {
-    g_family_first = nullptr;
+/* the pixel stage's output formats in a program's key */
+uint64_t PsTargetsOf(const Regs& regs) {
     uint64_t ps_targets = 0;
     for (u32 cb = 0; cb < 8; cb++) {
         const auto& col = regs.color_buffers[cb];
@@ -4180,6 +4219,12 @@ DkProgram* GetProgram(const Regs& regs, uint64_t vs_addr, uint64_t ps_addr, bool
         ps_targets ^= (uint64_t(col.GetDataFmt()) << 8 | uint64_t(col.GetNumberFmt()) << 4 |
                        uint64_t(regs.color_export_format.GetFormat(cb))) << (cb * 8);
     }
+    return ps_targets;
+}
+
+DkProgram* GetProgram(const Regs& regs, uint64_t vs_addr, uint64_t ps_addr, bool rect) {
+    g_family_first = nullptr;
+    const uint64_t ps_targets = PsTargetsOf(regs);
     ProgramKey key{vs_addr, ps_addr, rect, ps_targets, 0, ShaderCode(vs_addr) ^ ShaderCode(ps_addr) * 31};
     if (DkProgram* found = FindProgram(key)) {
         DkProgram& first = *found;
@@ -6720,6 +6765,7 @@ void BindStageTextures(const Gow3::TranslatedStage& st, const std::vector<std::p
             g_tex_memo_hits++;
             std::memcpy(scales, memo->scales, top * 4 * sizeof(float));
             if (memo->count) dkCmdBufBindTextures(g_cmd, stage, 0, memo->handles, memo->count);
+            g_last_tex_pure = true; /* the memo keeps only storable binds */
             return;
         }
         g_tex_memo_misses++;
@@ -6857,6 +6903,7 @@ void BindStageTextures(const Gow3::TranslatedStage& st, const std::vector<std::p
         }
     }
     if (count) dkCmdBufBindTextures(g_cmd, stage, 0, handles, count);
+    g_last_tex_pure = storable && !g_upload_failed && !g_skip_textures;
     if (memo) {
         if (storable && !g_upload_failed) {
             TexMemo& m = *memo;
@@ -8806,7 +8853,32 @@ extern "C" void gow3_dk_draw(const uint32_t* raw, const Gow3Draw* d) {
     }
     const bool rect = regs.primitive_type == AmdGpu::PrimitiveType::RectList;
     clock.Mark(PhaseTargets);
-    DkProgram* p = GetProgram(regs, regs.vs_program.address << 8, regs.ps_program.address << 8, rect);
+    DkProgram* p = nullptr;
+    {   /* A343: the previous draw's program (progrep) */
+        ProgRepeat& last = g_prog_last;
+        const uint64_t vs_addr = regs.vs_program.address << 8, ps_addr = regs.ps_program.address << 8;
+        const uint64_t targets = PsTargetsOf(regs), info_epoch = g_gow3_info_epoch.load(std::memory_order_relaxed);
+        const uint32_t flags = uint32_t(g_no_ubo) | uint32_t(g_spec_sampler_modes) << 1 | uint32_t(g_spec_masked) << 2 |
+                               uint32_t(g_spec_memo) << 3 | uint32_t(g_variant_check) << 4;
+        const auto vsp = AmdGpu::GetParams(regs.vs_program);
+        const auto psp = AmdGpu::GetParams(regs.ps_program);
+        const uint32_t n0 = uint32_t(std::min<size_t>(vsp.user_data.size(), 16)), n1 = uint32_t(std::min<size_t>(psp.user_data.size(), 16));
+        if (g_prog_repeat && last.p && !g_tracing && last.vs == vs_addr && last.ps == ps_addr && last.rect == rect && last.targets == targets &&
+            last.epoch == g_bind_epoch && last.info_epoch == info_epoch && last.flags == flags && last.n[0] == n0 && last.n[1] == n1 &&
+            !std::memcmp(last.ud[0], vsp.user_data.data(), n0 * 4) && !std::memcmp(last.ud[1], psp.user_data.data(), n1 * 4)) {
+            p = static_cast<DkProgram*>(last.p);
+            g_prog_repeats++;
+        } else {
+            p = GetProgram(regs, vs_addr, ps_addr, rect);
+            last.p = p;
+            if (p) {
+                last.vs = vs_addr, last.ps = ps_addr, last.rect = rect, last.targets = targets, last.epoch = g_bind_epoch;
+                last.info_epoch = info_epoch, last.flags = flags, last.n[0] = n0, last.n[1] = n1;
+                std::memcpy(last.ud[0], vsp.user_data.data(), n0 * 4);
+                std::memcpy(last.ud[1], psp.user_data.data(), n1 * 4);
+            }
+        }
+    }
     if (!p) {
         g_stats.skipped_no_program++;
         if (g_tracing) Log("[deko3d] trace f" + std::to_string(g_frame) + " draw sem programa: VS " + Hex(regs.vs_program.address << 8) +
@@ -8818,6 +8890,7 @@ extern "C" void gow3_dk_draw(const uint32_t* raw, const Gow3Draw* d) {
     if (!p) return;
     if (g_glsl_requests.load(std::memory_order_relaxed)) DumpRequestedGlsl(*p, regs);
     bool draw_fast = false;
+    bool ps_fast = false; /* A342: the pixel stage keeps its bindings (psrapido) */
     {
         /* log 215: how much of a draw's state repeats the previous draw's (program, then the user
          * data registers of each stage: the tables of constants, textures and vertex buffers) */
@@ -8846,6 +8919,15 @@ extern "C" void gow3_dk_draw(const uint32_t* raw, const Gow3Draw* d) {
                              regs.viewport_control.yscale_enable ? regs.viewports[0].yscale : 1.f};
         draw_fast = g_draw_fast && same[0] && same[1] && prev_epoch == g_bind_epoch && !std::memcmp(vp, prev_vp, sizeof(vp)) &&
                     prev_scale == g_draw_scale && !g_tracing && !g_dk_debug && p->lc_state != 2;
+        if (!draw_fast && g_ps_fast && g_ps_bound.valid && !g_tracing && !g_dk_debug && p->ps.info) {
+            const PsBound& b = g_ps_bound;
+            const uint32_t n = uint32_t(std::min<size_t>(psp.user_data.size(), 16));
+            ps_fast = b.program == p && b.info == p->ps.info.get() && b.number == p->number && b.n == n && !std::memcmp(b.ud, psp.user_data.data(), n * 4) && b.epoch == g_bind_epoch &&
+                      !std::memcmp(b.vp, vp, sizeof(vp)) && b.scale == g_draw_scale && b.tex_gen == g_tex_memo_gen &&
+                      b.front_gen == g_tex_front_gen && b.map_gen == gow3_direct_map_generation() && b.targets == g_targets.size();
+            for (const auto& desc : p->ps.info->buffers)
+                if (desc.is_written) ps_fast = false;
+        }
         std::memcpy(prev_vp, vp, sizeof(vp));
         prev_scale = g_draw_scale;
         prev_epoch = g_bind_epoch;
@@ -8998,6 +9080,8 @@ extern "C" void gow3_dk_draw(const uint32_t* raw, const Gow3Draw* d) {
     clock.Mark(PhaseState);
 
     for (int which = 0; which < 2 && !draw_fast; which++) {
+        if (which && ps_fast) break; /* A342: its buffers and push block as bound */
+        if (which) g_ps_bound.valid = false; /* until its textures are bound too */
         Gow3::TranslatedStage& st = which ? p->ps : p->vs;
         Shader::PushData push{};
         push.xoffset = regs.viewport_control.xoffset_enable ? regs.viewports[0].xoffset : 0.f;
@@ -9032,12 +9116,27 @@ extern "C" void gow3_dk_draw(const uint32_t* raw, const Gow3Draw* d) {
     static int32_t last_base = INT32_MIN;
     for (int which = 0; which < 2; which++) {
         float* scales = last_scales[which];
-        if (!draw_fast) {
+        if (!draw_fast && !(which && ps_fast)) {
             /* only the units the program samples (A184: all 32 of both stages at every draw was 1.2% of the thread) */
             int top = 0;
             for (const auto& u : p->units[which]) top = std::max(top, u.first + 1);
             std::fill(scales, scales + std::min(top, Gow3Common::MaxTextureUnits) * 4, 1.f);
             BindTextures(*p, which, scales);
+            if (which && g_last_tex_pure && !g_upload_failed) { /* A342: what the pixel stage was bound for */
+                PsBound& b = g_ps_bound;
+                const auto psp = AmdGpu::GetParams(regs.ps_program);
+                b.program = p, b.info = p->ps.info.get(), b.number = p->number;
+                b.n = uint32_t(std::min<size_t>(psp.user_data.size(), 16));
+                std::memcpy(b.ud, psp.user_data.data(), b.n * 4);
+                b.epoch = g_bind_epoch, b.tex_gen = g_tex_memo_gen, b.front_gen = g_tex_front_gen;
+                b.map_gen = gow3_direct_map_generation(), b.targets = g_targets.size();
+                b.vp[0] = regs.viewport_control.xoffset_enable ? regs.viewports[0].xoffset : 0.f;
+                b.vp[1] = regs.viewport_control.yoffset_enable ? regs.viewports[0].yoffset : 0.f;
+                b.vp[2] = regs.viewport_control.xscale_enable ? regs.viewports[0].xscale : 1.f;
+                b.vp[3] = regs.viewport_control.yscale_enable ? regs.viewports[0].yscale : 1.f;
+                b.scale = g_draw_scale;
+                b.valid = true;
+            }
         } else if (int32_t(instance_offset) == last_base) {
             continue;
         }
@@ -9093,6 +9192,7 @@ extern "C" void gow3_dk_draw(const uint32_t* raw, const Gow3Draw* d) {
             g_fast_vtx_rebinds++;
         }
         if (draw_fast) g_fast_draws++;
+        if (ps_fast) g_ps_fast_draws++;
         if (!draw_fast) LightCullApply(*p, vertex_offset, max_vertex, d->count * instances, instances);
     }
     clock.Mark(PhaseVertices);
@@ -9978,6 +10078,8 @@ extern "C" void gow3_dk_set_spec_memo(int on) {
 }
 
 extern "C" void gow3_dk_set_draw_fast(int on) { g_draw_fast = on != 0; }
+extern "C" void gow3_dk_set_ps_fast(int on) { g_ps_fast = on != 0, g_ps_bound.valid = false; } /* A342 */
+extern "C" void gow3_dk_set_prog_repeat(int on) { g_prog_repeat = on != 0, g_prog_last.p = nullptr; } /* A343 */
 extern "C" void gow3_dk_set_addr_fronts(int on) { g_addr_fronts = on != 0; }
 extern "C" void gow3_dk_set_tex_memo(int on) { g_tex_memo = on != 0; }
 extern "C" void gow3_dk_set_auto_stamp(int on) { g_auto_stamp_on = on != 0; } /* live_cmd "quadromedido" (A202) */
@@ -10294,10 +10396,11 @@ extern "C" int gow3_dk_present(uint64_t address, uint32_t width, uint32_t height
             g_occl_carried = g_occl_stale = g_occl_blocked = g_occl_learned = 0;
             if (g_rep_draws) {
                 std::snprintf(up, sizeof(up), "[deko3d] estado repetido do draw anterior (300 frames): %.0f draws por frame; mesmo programa %.0f%%, "
-                              "mesmos dados VS %.0f%%, PS %.0f%%, ambos %.0f%%; drawfast %d: %.0f rapidos por frame (%.0f religaram vertices)",
+                              "mesmos dados VS %.0f%%, PS %.0f%%, ambos %.0f%%; drawfast %d: %.0f rapidos por frame (%.0f religaram vertices); "
+                              "psrapido %d: %.0f por frame so com o VS religado; progrep %d: %.0f programas do draw anterior por frame",
                               g_rep_draws / 300.0, 100.0 * g_rep_program / g_rep_draws, 100.0 * g_rep_vs / g_rep_draws,
                               100.0 * g_rep_ps / g_rep_draws, 100.0 * g_rep_both / g_rep_draws, int(g_draw_fast), g_fast_draws / 300.0,
-                              g_fast_vtx_rebinds / 300.0);
+                              g_fast_vtx_rebinds / 300.0, int(g_ps_fast), g_ps_fast_draws / 300.0, int(g_prog_repeat), g_prog_repeats / 300.0);
                 Log(up);
             }
             if (g_tex_memo_hits + g_tex_memo_misses) {
@@ -10308,7 +10411,7 @@ extern "C" int gow3_dk_present(uint64_t address, uint32_t width, uint32_t height
             }
             g_tex_memo_hits = g_tex_memo_misses = g_tex_memo_unsafe = 0;
             g_rep_draws = g_rep_program = g_rep_vs = g_rep_ps = g_rep_both = 0;
-            g_fast_draws = g_fast_vtx_rebinds = 0;
+            g_fast_draws = g_fast_vtx_rebinds = g_ps_fast_draws = g_prog_repeats = 0;
             std::snprintf(up, sizeof(up), "[deko3d] variantes conferidas: %llu, corrigidas %llu, draws pulados %llu (300 frames); "
                           "por atraso do jogo 0/1/2+: conferidas %llu/%llu/%llu, corrigidas %llu/%llu/%llu",
                           (unsigned long long)g_variant_checks, (unsigned long long)g_variant_fixed, (unsigned long long)g_variant_dropped,

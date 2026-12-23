@@ -100,7 +100,7 @@ os nomes para `--de`/`--ate` são `imagem`, `codigo`, `uam`, `gpulib`, `nro`, `p
    (`out/boot-linked.bin`).
 2. **código:** `scripts/recompile_all.py` traduz o jogo para C em `switch/source/game/`, e as passadas o otimizam:
    `direct_calls`, `game_hooks`, `frame_stages`, `abi_calls`, `live_calls`, `shuffles`, `spin_local`, `inline_leaves`,
-   `pshufb_tbl`.
+   `pshufb_tbl`, `perm_neon`, `ret_rip`, `import_calls`.
 3. **UAM**, **gpulib** e **NRO:** o compilador de shaders do console, a biblioteca de tradução de shaders e o NRO.
 4. **pacote:** `out/pacote`, o que vai para o cartão SD, com o LEIA-ME.txt.
 5. **jogo:** `out/jogo_sd`, a dump pronta para o cartão: base e atualização juntas, sem os vídeos bônus (Tesouros >

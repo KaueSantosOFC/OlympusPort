@@ -5725,6 +5725,105 @@ sessao compara.
 - Console: com BAS200.WAD simulado, o save "Cidade de Olimpia" mostra "Arquivo do jogo danificado" com o caminho do
   arquivo e o simbolo de carregamento seguindo, sem crash.
 
+## 2026-12-19 — A334: embaralhamentos de dois registros como duas permutacoes
+
+- O shuffles.py (A278) escreve shufps/unpck*/movlhps/movhlps como __builtin_shuffle(a, b, mascara). O GCC faz numa
+  instrucao as mascaras que uma permutacao do AArch64 cobre e o resto com um TBL sobre o par {a, b}: carrega a
+  constante de indices, copia a e b para dois registros seguidos e, em um terco dos casos, monta o par pela pilha. No
+  Cortex-A57 uma permutacao tem latencia 3 e o TBL de dois registros 6 (mais as copias).
+- scripts/perm_neon.py (passada nova, depois da pshufb_tbl): cada mascara que o jogo usa vira duas permutacoes (zip,
+  uzp, trn, ext, ins, dup, rev64), achadas por busca e conferidas contra a mascara; um asm vazio entre as duas impede
+  o GCC de junta-las de novo num TBL. 2045 embaralhamentos em 13 mascaras. No NRO, os TBL de dois registros caem de
+  2461 para 608 e os montados pela pilha de 854 para 108.
+- Console, caverna, ABBA entre aberturas: 52,93 -> 53,16 fps (+0,4%), sem crash.
+
+## 2026-12-19 — A335: o laco das luzes da f_0x1fcf30 nativo
+
+- A f_0x1fcf30 (worker, ~2% das threads do jogo na luta) passa as luzes de uma lista contra a grade de ladrilhos no
+  laco 0x1fdc60: pula as luzes com o bit apagado e testa a esfera de cada uma, levada pela matriz da grade, contra a
+  caixa dela. ~230 das 533 amostras da funcao eram esse teste.
+- switch/source/native_cull.c (gow3_luzes): o mesmo laco em NEON, na ordem das operacoes do x86, ate a primeira luz
+  que passa; o codigo traduzido segue dali com os registros exatos. Comando ao vivo "nluz 0|1|2" (0 o traduzido, 1 o
+  nativo, o padrao; 2 roda os dois e compara).
+- Console, save "Cidade de Olimpia": com "nluz 2", 69.235.855 luzes comparadas e 0 divergentes. Na mesma sessao,
+  caverna 52,67 -> 52,93 fps (+0,5%, 12 janelas de cada), luta 29,30 -> 29,28 (igual). Sem crash.
+
+## 2026-12-19 — A336: o spill de um registro vetorial sem zerar a metade de cima
+
+- Nas funcoes com os registros vetoriais em variaveis locais, cada chamada e cada saida grava no contexto os
+  registros que a funcao mudou (xv_ctx_st, switch/include/x64simd.h), e a gravacao zerava tambem os 128 bits de cima
+  (dois stp xzr). Eram 645 das 3734 amostras das sequencias de chamada.
+- So as funcoes que nao tocam os bits de cima ficam com os registros em locais (promote_regs.py); as que usam AVX-256
+  trabalham no contexto e escrevem o registro inteiro antes de ler a metade de cima. Conferido no codigo gerado: das
+  452 operacoes de 256 bits, nenhuma le a metade de cima de um registro sem uma escrita antes na mesma funcao e sem
+  chamada no meio (a unica que a ordem do texto acusou, 0x8dcf6 na f_0x8d500, recebe o ymm0 inteiro de um
+  vinsertf128 em 0x8db2a, sem chamada no caminho). O codigo do host nao le a metade de cima.
+- Console, caverna, ABBA entre aberturas: 53,18 (sem uma janela de solavanco) e 53,64 -> 53,84 e 53,99 fps (+0,5 a
+  +1,0%), sem crash.
+
+## 2026-12-19 — A337: as chamadas sem o rip e com um contador so
+
+- Cada chamada direta gravava ctx->rip (so impresso, e com uma RVA onde quem le espera um endereco), o alvo no
+  historico rva_hist pelo indice rva_idx (carga e gravacao) e o contador de preempcao (outra carga e gravacao). Eram
+  ~730 das 2087 amostras das sequencias de chamada. Cada retorno lia o endereco de volta da pilha so para grava-lo em
+  ctx->rip.
+- switch/include/x64ctx.h: X64_CALL_DIRECT sem o rip e com um contador so (preempt_tick) para o historico e a
+  preempcao; o rva_idx saiu. As folhas copiadas no lugar da chamada (inline_leaves) contam no leaf_tick, com a
+  x64_preempt_leaf: o historico fica so com chamadas de verdade e o numero de checagens de preempcao e o mesmo de antes.
+  switch/source/x64ctx.c: o despachante e os imports no mesmo contador.
+- scripts/ret_rip.py (passada nova, a ultima): 9069 retornos sem a gravacao do ctx->rip. O ctx->rip fica com o alvo
+  ou o retorno do despachante; o relatorio de crash segue com os 32 ultimos alvos do rva_hist.
+- Com a A336, o codigo do jogo caiu de 2.563.341 para 2.309.309 instrucoes (-10%).
+- Console, caverna, ABBA entre aberturas: 53,95 e 53,84 -> 54,71 e 54,61 fps (+1,4%), sem crash.
+
+## 2026-12-19 — A338: os imports puros mais chamados direto dos registros
+
+- Uma chamada a um import passa pela entrada dele na PLT: o codigo traduzido grava no contexto todo registro que a
+  funcao escreveu (o despachante pode ler qualquer um), chama o x64_dispatch, que acha o tratador do import e o roda
+  sobre o contexto, e recarrega todo registro ainda vivo. _FSin (o sinf/cosf da libc), memset e memcpy sao ~600 mil
+  chamadas por segundo em Olimpia (a contagem de imports do watchdog); uma chamada ao _FSin gravava 6 registros gerais
+  e 6 vetoriais e recarregava 5.
+- scripts/import_calls.py (passada nova, a ultima): cada chamada de uma funcao promovida a _FSin, memcpy, memset,
+  strlen, expf, atanf, memmove, acosf, atan2f ou asinf (1189 pontos) vira "se g_imp_direct[i], o trabalho do import
+  sobre as variaveis locais; senao, o caminho original". O ramo direto le os argumentos da variavel local quando o
+  original a gravava nessa chamada (do contexto quando nao), poe os resultados (rax, xmm0) onde o original os
+  recarregaria, larga as gravacoes e recargas que o import nao muda e mantem as recargas sem gravacao (flags,
+  xmm8-15), que leem o contexto que o import nao toca.
+- switch/source/x64ctx.c e hle_libc.c: as funcoes diretas (x64_imp_*) fazem o trabalho dos tratadores, que passam a
+  chama-las. g_imp_direct[i] so vira 1 quando o despachante classifica o import i (na primeira chamada) como o
+  tratador que o ramo direto substitui, e enquanto o "impfast" esta ligado; senao, o ponto de chamada segue pelo
+  caminho original. Nao fazem o que o despacho fazia a mais: a entrada no rva_hist, a contagem amostrada (a lista do
+  watchdog deixa de mostrar esses imports) e o tique de preempcao.
+- Console, caverna, ABBA entre aberturas: 54,79 e 54,65 -> 55,55 e 55,54 fps (+1,5%, sem as janelas de solavanco; as
+  medianas 54,8 e 54,7 -> 55,6 e 55,5), a etapa principal do quadro do main 6,26 -> 5,79 ms. A lista do watchdog
+  confirma: _FSin, memset e memcpy sairam dela. Sem crash.
+
+## 2026-12-19 — A342/A343: menos trabalho por draw na thread de GPU (a luta)
+
+- O jogo roda travado a 30 FPS; o que se ve abaixo disso sao as lutas. Na de Olimpia (save 5/17, bench_luta) o quadro
+  tem ~34 ms: a thread de GPU grava ~2070 draws em ~33 ms (esperando o jogo 0,1 ms), a GPU leva ~31 ms e o main roda
+  ~25 ms. Por draw, ~15 us: vertices 7,8 ms por quadro, programa 6,5 (o ProgramSpec 4,3), texturas 5,1, buffers 4,9.
+  O estado repetido do draw anterior: mesmo programa 72%, mesmos dados do PS 54%, dos dois estagios 27%; o drawfast
+  (os dois iguais) pegava 14%.
+- A342, "psrapido" (gow3_render_dk.cpp, live_cmd "psrapido 0|1", ligado): o drawfast so para o estagio de pixel. O
+  PS mantem buffers, bloco push e texturas quando o programa, o user data dele, o viewport, a escala, a epoca de
+  ligacao, as geracoes do cache de texturas e o numero de alvos sao os do ultimo draw que o ligou, essa ligacao foi
+  pura (sem alvo, imagem de compute ou textura ainda nao carregada: o que a memoria de texturas chama de guardavel)
+  e o estagio nao escreve buffer. Os mesmos dados que ja estavam ligados: o UploadShared reaproveita as copias de um
+  quadro por endereco e tamanho, entao os mesmos V# davam as mesmas copias. ~470-800 draws por quadro na luta.
+- A343, "progrep" (live_cmd "progrep 0|1", ligado): o programa do draw anterior quando a chave dele (enderecos dos
+  estagios, rect, formatos de saida do PS) e o user data dos dois estagios sao os mesmos, na mesma epoca de ligacao e
+  com as mesmas flags da especializacao: sem o FindProgram e o ProgramSpec, e com ele sem o walker de SRT dos dois
+  estagios (o BindStageBuffers percorre o estagio que liga; o drawfast e o psrapido nao ligam nenhum). ~300 draws por
+  quadro, inclusive os do drawfast, que pagavam a busca inteira. Programas nunca sao apagados.
+- Console, luta, A/B na mesma sessao: psrapido 1/0 = 29,28 / 28,87 FPS (draws 30,7 / 31,2 ms por quadro); com ele
+  ligado, progrep 1/0 = 29,52 / 28,85 (draws 30,7 / 31,4 ms). Capturas na caverna e na luta com os dois ligados e
+  desligados: iguais a menos da animacao. Sem crash; as variantes criadas iguais as das sessoes de antes (45-48).
+- Na caverna (o main no limite, 55 FPS sem a trava) nao muda nada, como esperado.
+- Build publica com A334-A343 (2026-12-23, gerada do repositorio): save 9 parado 29,1 FPS, caverna 56,0, luta de
+  Olimpia com o A/B na mesma sessao "psrapido 0;progrep 0;nluz 0" contra os tres ligados = 25,58 / 25,99 FPS (draws
+  32,8 / 31,6 ms por quadro). Imagem normal nas tres, sem crash.
+
 ## 2026-12-21 — A353: chao branco no patio superior (issue #7)
 
 - Relato (issue #7): carregando o autosave do patio superior e entrando na cena da besta, o chao fica todo branco, em

@@ -639,7 +639,7 @@ X64Ctx *x64_current_ctx(void) {
 
 uint64_t x64_rva_hist(int i) {
     const X64Ctx *c = x64_current_ctx();
-    return c ? c->rva_hist[(c->rva_idx + (uint32_t)i) & 31] : 0;
+    return c ? c->rva_hist[(c->preempt_tick + 1 + (uint32_t)i) & 31] : 0;
 }
 
 /* Sampling profiler: every 10 ms, for each host thread, which guest thread it runs and its
@@ -1796,12 +1796,15 @@ static void* guest_bsearch(X64Ctx *ctx, const void *key, const void *base, size_
 static uint64_t s_dispatch_count;
 /* every 256 guest calls of a thread: the urgent sleeper first (g_hle_urgent_tick, log 214), and
  * every 4096 the usual turn for the other runnable threads */
-__attribute__((noinline)) void x64_preempt_point(X64Ctx *ctx) {
+static inline void preempt_check(uint32_t tick) {
     g_x64_progress++;
-    if ((ctx->preempt_tick & 0xFFF) == 0) { hle_thread_preempt(); return; }
+    if ((tick & 0xFFF) == 0) { hle_thread_preempt(); return; }
     const uint64_t due = g_hle_urgent_tick;
     if (due && armGetSystemTick() >= due) hle_thread_preempt_urgent();
 }
+__attribute__((noinline)) void x64_preempt_point(X64Ctx *ctx) { preempt_check(ctx->preempt_tick); }
+/* the inlined leaves count apart (A337: their ticks would leave stale slots in rva_hist), so as many checks as before */
+__attribute__((noinline)) void x64_preempt_leaf(X64Ctx *ctx) { preempt_check(ctx->leaf_tick); }
 
 
 /* Direct and flexible memory taken from the heap (small sceKernelMapDirectMemory and
@@ -1937,7 +1940,7 @@ static __attribute__((noinline)) void x64_dispatch_slow(X64Ctx *ctx, uint64_t ta
     if (ctx->image_base && target_addr >= ctx->image_base) {
         target_rva = target_addr - ctx->image_base;
     }
-    ctx->rva_hist[ctx->rva_idx++ & 31] = target_rva;
+    ctx->rva_hist[++ctx->preempt_tick & 31] = target_rva;
 #ifdef X64_STRICT_MEM
     {
         /* Deep (runaway) recursion overflows the coroutine's host stack before anything else */
@@ -1956,7 +1959,7 @@ static __attribute__((noinline)) void x64_dispatch_slow(X64Ctx *ctx, uint64_t ta
                     fprintf(g_gow3_log_file, "%s%llx", k % 8 ? " " : "\n   ", (unsigned long long)((uint64_t*)ctx->rdi)[k]);
             fprintf(g_gow3_log_file, "\n  ultimos RVAs:");
             for (int k = 0; k < 32; k++)
-                fprintf(g_gow3_log_file, " 0x%llx", (unsigned long long)ctx->rva_hist[(ctx->rva_idx + k) & 31]);
+                fprintf(g_gow3_log_file, " 0x%llx", (unsigned long long)ctx->rva_hist[(ctx->preempt_tick + 1 + k) & 31]);
             fprintf(g_gow3_log_file, "\n");
             gow3_log_flush();
         }
@@ -1973,7 +1976,7 @@ static __attribute__((noinline)) void x64_dispatch_slow(X64Ctx *ctx, uint64_t ta
                     (unsigned long long)ctx->r15);
             fprintf(g_gow3_log_file, "  ultimos RVAs:");
             for (int k = 0; k < 32; k++)
-                fprintf(g_gow3_log_file, " 0x%llx", (unsigned long long)ctx->rva_hist[(ctx->rva_idx + k) & 31]);
+                fprintf(g_gow3_log_file, " 0x%llx", (unsigned long long)ctx->rva_hist[(ctx->preempt_tick + 1 + k) & 31]);
             fprintf(g_gow3_log_file, "\n");
             gow3_log_flush();
         }
@@ -2245,10 +2248,10 @@ static __attribute__((noinline)) void x64_dispatch_slow(X64Ctx *ctx, uint64_t ta
         uint64_t ret_val = 0; /* default SCE_OK */
         /* sampled (log 214): a shared counter per call of _FSin/memcpy (~10^5 a second from
          * several threads) bounced its cache line between the cores */
-        if (import_idx < X64_MAX_IMPORTS && !(ctx->rva_idx & 7)) g_import_calls[import_idx] += 8;
+        if (import_idx < X64_MAX_IMPORTS && !(ctx->preempt_tick & 7)) g_import_calls[import_idx] += 8;
 
         /* Loops that only call imports must also let other guest threads run (per thread) */
-        if (__builtin_expect((++ctx->preempt_tick & 0x3FF) == 0, 0)) hle_thread_preempt();
+        if (__builtin_expect((ctx->preempt_tick & 0x3FF) == 0, 0)) hle_thread_preempt();
         bool import_known = true;
         HleFn hle_fn = hle_lookup(import_idx);
         const int release_kind = mem_release_kind(import_idx);
@@ -2950,7 +2953,7 @@ static __attribute__((noinline)) void x64_dispatch_slow(X64Ctx *ctx, uint64_t ta
                 gow3_log_flush();
             }
             /* Guest function calls are the preemption points between guest threads */
-            if (__builtin_expect((++ctx->preempt_tick & 0xFF) == 0, 0)) x64_preempt_point(ctx);
+            if (__builtin_expect((ctx->preempt_tick & 0xFF) == 0, 0)) x64_preempt_point(ctx);
             uint64_t entry_rsp = ctx->rsp;
             x64_watch_check(ctx, ctx->dispatch_table[mid].rva | 0x80000000ULL);
             int tslot = s_trace_count ? x64_trace_slot(target_rva) : -1;
@@ -3074,27 +3077,40 @@ static uint64_t s_dispatch_cache[DISPATCH_CACHE];
 int g_gow3_impfast = 1;
 static HleFn s_imp_fast[X64_MAX_IMPORTS]; /* NULL: not classed yet */
 
-void gow3_set_impfast(int mode) { g_gow3_impfast = mode; }
+uint8_t g_imp_direct[X64_MAX_IMPORTS]; /* A338 (x64ctx.h) */
+static int imp_direct_ok(uint64_t idx, HleFn fn);
+static const uint16_t s_imp_direct_idx[] = {20, 21, 25, 26, 28, 29, 35, 42, 44, 46}; /* scripts/import_calls.py MODELS */
+
+void gow3_set_impfast(int mode) {
+    g_gow3_impfast = mode;
+    for (size_t k = 0; k < sizeof(s_imp_direct_idx) / sizeof(s_imp_direct_idx[0]); k++) {
+        const uint64_t idx = s_imp_direct_idx[k];
+        const HleFn fn = __atomic_load_n(&s_imp_fast[idx], __ATOMIC_RELAXED);
+        __atomic_store_n(&g_imp_direct[idx], (uint8_t)(fn && imp_direct_ok(idx, fn)), __ATOMIC_RELAXED);
+    }
+}
 
 static uint64_t imp_slow(X64Ctx *ctx) { (void)ctx; return 0; } /* marker only, never called */
 
-/* the slow path's chain branches, unchanged */
-static uint64_t imp_memcpy(X64Ctx *ctx) {
-    if (ctx->rdi && ctx->rsi && ctx->rdx)
-        memcpy((void*)(uintptr_t)ctx->rdi, (const void*)(uintptr_t)ctx->rsi, (size_t)ctx->rdx);
-    return ctx->rdi;
+/* the slow path's chain branches, unchanged; A338: their work in the x64_imp_* the translated code also calls */
+uint64_t x64_imp_memcpy(uint64_t dst, uint64_t src, uint64_t n) {
+    if (dst && src && n) memcpy((void*)(uintptr_t)dst, (const void*)(uintptr_t)src, (size_t)n);
+    return dst;
 }
-static uint64_t imp_memmove(X64Ctx *ctx) {
-    if (ctx->rdi && ctx->rsi && ctx->rdx)
-        memmove((void*)(uintptr_t)ctx->rdi, (const void*)(uintptr_t)ctx->rsi, (size_t)ctx->rdx);
-    return ctx->rdi;
+uint64_t x64_imp_memmove(uint64_t dst, uint64_t src, uint64_t n) {
+    if (dst && src && n) memmove((void*)(uintptr_t)dst, (const void*)(uintptr_t)src, (size_t)n);
+    return dst;
 }
-static uint64_t imp_memset(X64Ctx *ctx) {
-    if (ctx->rdi && ctx->rdx) memset((void*)(uintptr_t)ctx->rdi, (int)ctx->rsi, (size_t)ctx->rdx);
-    return ctx->rdi;
+uint64_t x64_imp_memset(uint64_t dst, uint64_t c, uint64_t n) {
+    if (dst && n) memset((void*)(uintptr_t)dst, (int)c, (size_t)n);
+    return dst;
 }
+uint64_t x64_imp_strlen(uint64_t s) { return s ? (uint64_t)strlen((const char*)(uintptr_t)s) : 0; }
+static uint64_t imp_memcpy(X64Ctx *ctx) { return x64_imp_memcpy(ctx->rdi, ctx->rsi, ctx->rdx); }
+static uint64_t imp_memmove(X64Ctx *ctx) { return x64_imp_memmove(ctx->rdi, ctx->rsi, ctx->rdx); }
+static uint64_t imp_memset(X64Ctx *ctx) { return x64_imp_memset(ctx->rdi, ctx->rsi, ctx->rdx); }
 
-static uint64_t imp_strlen(X64Ctx *ctx) { return ctx->rdi ? (uint64_t)strlen((const char*)(uintptr_t)ctx->rdi) : 0; }
+static uint64_t imp_strlen(X64Ctx *ctx) { return x64_imp_strlen(ctx->rdi); }
 static uint64_t imp_strcmp(X64Ctx *ctx) {
     return (ctx->rdi && ctx->rsi) ? (uint64_t)(int64_t)strcmp((const char*)(uintptr_t)ctx->rdi, (const char*)(uintptr_t)ctx->rsi) : 0;
 }
@@ -3107,6 +3123,31 @@ static uint64_t imp_asinf(X64Ctx *ctx) { ctx->vec[0].f32[0] = asinf(ctx->vec[0].
 static uint64_t imp_atanf(X64Ctx *ctx) { ctx->vec[0].f32[0] = atanf(ctx->vec[0].f32[0]); return 0; }
 static uint64_t imp_expf(X64Ctx *ctx) { ctx->vec[0].f32[0] = expf(ctx->vec[0].f32[0]); return 0; }
 static uint64_t imp_atan2f(X64Ctx *ctx) { ctx->vec[0].f32[0] = atan2f(ctx->vec[0].f32[0], ctx->vec[1].f32[0]); return 0; }
+/* A338: the same on the caller's registers (lane 0 replaced, lanes 1-3 kept, as the stores above leave them) */
+static inline xv128 lane0(xv128 v, float f) { xv_f32 r = (xv_f32)v; r[0] = f; return (xv128)r; }
+xv128 x64_imp_acosf(xv128 x) { return lane0(x, acosf(((xv_f32)x)[0])); }
+xv128 x64_imp_asinf(xv128 x) { return lane0(x, asinf(((xv_f32)x)[0])); }
+xv128 x64_imp_atanf(xv128 x) { return lane0(x, atanf(((xv_f32)x)[0])); }
+xv128 x64_imp_expf(xv128 x) { return lane0(x, expf(((xv_f32)x)[0])); }
+xv128 x64_imp_atan2f(xv128 y, xv128 x) { return lane0(y, atan2f(((xv_f32)y)[0], ((xv_f32)x)[0])); }
+int hle_libc_is_fsin(HleFn fn); /* hle_libc.c */
+/* the function each import of s_imp_direct_idx must be bound to for its call sites to do its work themselves */
+static int imp_direct_ok(uint64_t idx, HleFn fn) {
+    if (!g_gow3_impfast || g_import_redirect[idx]) return 0;
+    switch (idx) {
+    case 20: return fn == imp_strlen;
+    case 21: return fn == imp_memcpy;
+    case 25: return fn == imp_memmove;
+    case 26: return hle_libc_is_fsin(fn);
+    case 28: return fn == imp_acosf;
+    case 29: return fn == imp_memset;
+    case 35: return fn == imp_atanf;
+    case 42: return fn == imp_asinf;
+    case 44: return fn == imp_expf;
+    case 46: return fn == imp_atan2f;
+    default: return 0;
+    }
+}
 static uint64_t imp_read_tsc(X64Ctx *ctx) { (void)ctx; return armGetSystemTick(); }
 static uint64_t imp_tsc_freq(X64Ctx *ctx) { (void)ctx; return armGetSystemTickFreq(); }
 
@@ -3135,14 +3176,16 @@ static __attribute__((noinline)) HleFn imp_classify(uint64_t idx) {
         }
     }
     __atomic_store_n(&s_imp_fast[idx], fn, __ATOMIC_RELAXED);
+    if (imp_direct_ok(idx, fn)) __atomic_store_n(&g_imp_direct[idx], 1, __ATOMIC_RELAXED);
     return fn;
 }
 
 static inline void imp_call(X64Ctx *ctx, uint64_t target_addr, uint64_t idx, HleFn fn) {
-    ctx->rva_hist[ctx->rva_idx++ & 31] =
+    const uint32_t tick = ++ctx->preempt_tick;
+    ctx->rva_hist[tick & 31] =
         ctx->image_base && target_addr >= ctx->image_base ? target_addr - ctx->image_base : target_addr;
-    if (!(ctx->rva_idx & 7)) g_import_calls[idx] += 8;
-    if (__builtin_expect((++ctx->preempt_tick & 0x3FF) == 0, 0)) hle_thread_preempt();
+    if (!(tick & 7)) g_import_calls[idx] += 8;
+    if (__builtin_expect((tick & 0x3FF) == 0, 0)) hle_thread_preempt();
     const uint64_t ret_val = fn(ctx);
     if (ctx->rsp >= ctx->stack_bottom && ctx->rsp + 8 <= ctx->stack_top) {
         ctx->rip = *(uint64_t*)ctx->rsp;
@@ -3176,9 +3219,10 @@ void x64_dispatch(X64Ctx *ctx, uint64_t target_addr) {
             }
         }
         if (func) {
-            ctx->rva_hist[ctx->rva_idx++ & 31] = rva;
+            const uint32_t tick = ++ctx->preempt_tick;
+            ctx->rva_hist[tick & 31] = rva;
             ctx->rip = target_addr;
-            if (__builtin_expect((++ctx->preempt_tick & 0xFF) == 0, 0)) x64_preempt_point(ctx);
+            if (__builtin_expect((tick & 0xFF) == 0, 0)) x64_preempt_point(ctx);
             func(ctx);
             return;
         }

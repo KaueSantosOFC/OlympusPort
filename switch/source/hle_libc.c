@@ -260,16 +260,21 @@ static void ret_f32(X64Ctx *ctx, float v) {
 }
 
 /* _FSin(x, qoff) = sin(x + qoff * pi/2): sinf is qoff 0, cosf is qoff 1 */
-static uint64_t l_fsin(X64Ctx *ctx) {
-    float x = ctx->vec[0].f32[0];
-    switch (ctx->rdi & 3) {
-    case 0: ret_f32(ctx, sinf(x)); break;
-    case 1: ret_f32(ctx, cosf(x)); break;
-    case 2: ret_f32(ctx, -sinf(x)); break;
-    default: ret_f32(ctx, -cosf(x)); break;
+static float fsin_value(float x, uint64_t qoff) {
+    switch (qoff & 3) {
+    case 0: return sinf(x);
+    case 1: return cosf(x);
+    case 2: return -sinf(x);
+    default: return -cosf(x);
     }
+}
+static uint64_t l_fsin(X64Ctx *ctx) {
+    ret_f32(ctx, fsin_value(ctx->vec[0].f32[0], ctx->rdi));
     return 0;
 }
+/* A338 (x64ctx.h): the same from the caller's registers; x64ctx.c checks the import is bound to l_fsin */
+xv128 x64_imp_fsin(xv128 x, uint64_t qoff) { return (xv128)(xv_f32){fsin_value(((xv_f32)x)[0], qoff), 0.0f, 0.0f, 0.0f}; }
+int hle_libc_is_fsin(HleFn fn) { return fn == l_fsin; }
 
 /* _FLog(x, baseflag): 0 natural, positive log10, negative log2 */
 static uint64_t l_flog(X64Ctx *ctx) {

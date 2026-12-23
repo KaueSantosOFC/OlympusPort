@@ -11,7 +11,7 @@ with the update's folder in --atualizacao (its eboot.bin, sce_module and sce_sys
            linked with the modules the game ships, libc and Fios2)
   codigo   switch/source/game/ from scratch: scripts/recompile_all.py (translation, game_patches.py, promote_regs.py),
            then the passes in the order they were made against: direct_calls, game_hooks, frame_stages, abi_calls,
-           live_calls, shuffles, spin_local, inline_leaves, pshufb_tbl
+           live_calls, shuffles, spin_local, inline_leaves, pshufb_tbl, perm_neon, ret_rip, import_calls
   uam      out/uam_switch/gow3_uam.o (tools/uam_build/build_switch.py, after UAM's native build in out/uam_host)
   gpulib   switch/gpulib/build/libgow3shader.a (CMake): shader translation and the deko3d renderer
   nro      switch/gow3_switch.nro
@@ -38,7 +38,7 @@ REF = ROOT / 'scripts/referencia.json'
 LOG = ROOT / 'out/gerar.log'
 STEPS = ['imagem', 'codigo', 'uam', 'gpulib', 'nro', 'pacote', 'jogo']
 PASSES = ['direct_calls', 'game_hooks', 'frame_stages', 'abi_calls', 'live_calls', 'shuffles', 'spin_local',
-          'inline_leaves', 'pshufb_tbl']
+          'inline_leaves', 'pshufb_tbl', 'perm_neon', 'ret_rip', 'import_calls']
 TITLE, APP_VER = 'CUSA01623', '01.02'
 
 

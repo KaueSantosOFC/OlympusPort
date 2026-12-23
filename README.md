@@ -97,7 +97,7 @@ names for `--de`/`--ate` are `imagem`, `codigo`, `uam`, `gpulib`, `nro`, `pacote
    (`out/boot-linked.bin`).
 2. **code:** `scripts/recompile_all.py` translates the game to C in `switch/source/game/`, then the passes optimize it:
    `direct_calls`, `game_hooks`, `frame_stages`, `abi_calls`, `live_calls`, `shuffles`, `spin_local`, `inline_leaves`,
-   `pshufb_tbl`.
+   `pshufb_tbl`, `perm_neon`, `ret_rip`, `import_calls`.
 3. **UAM**, **gpulib** and **NRO:** the console's shader compiler, the shader translation library and the NRO.
 4. **package:** `out/pacote`, what goes on the SD card, with README.txt.
 5. **game:** `out/jogo_sd`, the dump ready for the card: base and update merged, without the bonus videos (the
