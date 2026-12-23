@@ -645,6 +645,72 @@ std::vector<std::string> Tokens(const std::string& s) {
  * version, then per program u32 size + record) with its index tcache_aot.idx ("GTI1", version, count, then per record
  * {vs, ps, targets u64, rect u8 + 7, offset u64 of the record, size u32 + 4}), and the module pack (OpenModulePack:
  * dksh_pack.idx "GDKX" 1 + {hash u64, offset u32, size u32}, dksh_pack.bin the modules back to back) */
+/* A351 (2026-12-21): the modules the installed pack already holds are copied from it instead of compiled again. A
+ * module's hash is its source's (SourceHash: the GLSL, the stage, UamVersion and the scheduler level), the key the game
+ * itself loads it by, so the same hash is the same module. After a change that touches one stage (A349: the pixel
+ * stages) the [Y] compiles only what changed (UAM was the longest part of the [Y]: one compile at a time until A352).
+ * sdmc:/switch/gow3/precompilar_sem_reuso: everything compiled (a flag file starting with '0' is off).
+ * A352: sdmc:/switch/gow3/precompilar_verificar: everything compiled and each module compared with the installed
+ * pack's (the same hash must give the same bytes: the check of UAM compiling on several threads, at full scale). */
+/* A355: one saved light check, as the game's luzes_verificadas*.bin holds it (gow3_render_dk.cpp LcRecord; the file starts
+ * with "LCV1" and Gow3LightCull::kCacheVersion) */
+struct LightRecord {
+    u64 vs, fast;
+    int8_t state, block, lights, pad;
+    int32_t flag;
+};
+static_assert(sizeof(LightRecord) == 24, "luzes_verificadas.bin records");
+struct ReusePack {
+    std::mutex lock;
+    FILE* bin = nullptr;
+    std::unordered_map<u64, std::pair<u32, u32>> index; /* hash -> offset, size in dksh_pack.bin */
+    std::atomic<int> hits{0};
+    bool verify = false; /* A352: compile anyway, compare with the stored module */
+    std::atomic<int> same{0}, differ{0};
+    void Open(const std::string& dir) {
+        Close();
+        hits = 0, same = 0, differ = 0;
+        FILE* idx = std::fopen((dir + "/dksh_pack.idx").c_str(), "rb");
+        if (!idx) return;
+        u32 header[2] = {};
+        if (std::fread(header, 4, 2, idx) == 2 && header[0] == 0x584b4447 && header[1] == 1) { /* "GDKX" 1 */
+            struct {
+                u64 hash;
+                u32 offset, size;
+            } e;
+            while (std::fread(&e, sizeof(e), 1, idx) == 1)
+                if (e.size >= 64) index.emplace(e.hash, std::make_pair(e.offset, e.size));
+        }
+        std::fclose(idx);
+        if (!index.empty()) bin = std::fopen((dir + "/dksh_pack.bin").c_str(), "rb");
+        if (!bin) index.clear();
+    }
+    /* the module stored under hash, when it reads back whole and starts as a DKSH module */
+    bool Get(u64 hash, std::vector<u8>& m) {
+        if (!bin) return false;
+        const auto it = index.find(hash);
+        if (it == index.end()) return false;
+        m.resize(it->second.second);
+        {
+            std::lock_guard<std::mutex> lk(lock);
+            if (std::fseek(bin, long(it->second.first), SEEK_SET) != 0 || std::fread(m.data(), 1, m.size(), bin) != m.size()) return false;
+        }
+        if (std::memcmp(m.data(), "DKSH", 4) != 0) return false;
+        hits++;
+        return true;
+    }
+    void Close() {
+        if (bin) std::fclose(bin);
+        bin = nullptr;
+        index.clear();
+    }
+};
+ReusePack g_reuse;
+/* A355: the faster light VS made in this run, shared by the blocks (the same VS is in ~10 of them: 8068 checks for 848
+ * VS in the whole game, 2026-12-23). Each block still writes the module into its own pack */
+std::mutex g_fast_made_lock;
+std::unordered_map<u64, std::vector<u8>> g_fast_made;
+
 struct Generated {
     FILE* tcache = nullptr;
     FILE* pack_bin = nullptr;
@@ -660,14 +726,25 @@ struct Generated {
     };
     std::vector<IndexEntry> index;
     u64 pack_bytes = 0, tcache_bytes = 12;
-    int records = 0, compiled = 0, failed = 0, repeated = 0;
+    int records = 0, compiled = 0, failed = 0, repeated = 0, reused = 0;
     double uam_s = 0;
+    /* A355: the light checks, in a file of the game's own name and format (luzes_verificadas*.bin); JoinLights joins them */
+    FILE* lights = nullptr;
+    std::set<u64> light_checked; /* VS module hashes */
+    int light_ok = 0, light_fast = 0, light_failed = 0, light_shared = 0;
+    double light_s = 0;
     bool Open(const std::string& out_dir) {
         dir = out_dir;
         tcache = OpenBig(dir + "/tcache_aot.bin", "wb");
         pack_bin = OpenBig(dir + "/dksh_pack.bin", "wb");
         pack_idx = OpenBig(dir + "/dksh_pack.idx", "wb");
         if (!tcache || !pack_bin || !pack_idx) return false;
+        if (const std::string name = Gow3AotLightFile(); !name.empty()) {
+            if (!(lights = OpenBig(dir + "/" + name, "wb"))) return false;
+            const u32 version = Gow3AotLightVersion();
+            std::fwrite("LCV1", 1, 4, lights);
+            std::fwrite(&version, 4, 1, lights);
+        }
         const u32 magic = 0x31415447; /* "GTA1" */
         const u64 version = Gow3AotTCacheVersion();
         std::fwrite(&magic, 4, 1, tcache);
@@ -725,6 +802,78 @@ struct Generated {
 #else
     bool Add(const Key& key, const Gow3AotResult& r) { return AddNow(key, r); }
 #endif
+    /* a module into the pack: the installed pack's copy (A351) or compiled now (A352: compared with it). false: UAM refused */
+    bool PutModule(int st, u64 hash, const std::string& src, std::string& error, bool shared = false) {
+        if (modules.count(hash)) return true;
+        std::vector<u8> m;
+        bool made = false;
+        if (shared) { /* A355 */
+            std::lock_guard<std::mutex> lk(g_fast_made_lock);
+            const auto it = g_fast_made.find(hash);
+            if (it != g_fast_made.end()) m = it->second, made = true;
+        }
+        if (made) {
+            light_shared++;
+        } else if (!g_reuse.verify && g_reuse.Get(hash, m)) { /* A351 */
+            reused++;
+        } else {
+            const auto t0 = std::chrono::steady_clock::now();
+#ifndef GOW3_AOT_CONSOLE
+            static const bool no_uam = std::getenv("AOT_SEM_UAM") != nullptr; /* A274c: memory measurement only */
+            const bool ok = no_uam ? (m.assign(16, 0), true) : Gow3AotCompile(st, src, m, error);
+#else
+            const bool ok = Gow3AotCompile(st, src, m, error);
+#endif
+            uam_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            if (!ok) return false;
+            compiled++;
+            if (g_reuse.verify) { /* A352 */
+                std::vector<u8> old;
+                if (g_reuse.Get(hash, old)) {
+                    if (old == m) g_reuse.same++;
+                    else if (g_reuse.differ++ < 5) {
+                        AOT_PRINTF("A352: o modulo %016llx (estagio %d) difere do pacote instalado: %zu bytes, antes %zu\n",
+                                   (unsigned long long)hash, st, m.size(), old.size());
+                        if (g_tool_log) std::fflush(g_tool_log);
+                    }
+                }
+            }
+            if (shared) {
+                std::lock_guard<std::mutex> lk(g_fast_made_lock);
+                g_fast_made.emplace(hash, m);
+            }
+        }
+        std::fwrite(m.data(), 1, m.size(), pack_bin);
+        struct {
+            u64 hash;
+            u32 offset, size;
+        } e{hash, u32(pack_bytes), u32(m.size())};
+        std::fwrite(&e, sizeof(e), 1, pack_idx);
+        pack_bytes += m.size();
+        modules.insert(hash);
+        return true;
+    }
+    /* A355: the program's VS checked for the per-object lights as the game checks it, and its faster VS compiled into
+     * the pack: in the game, each program with the light loops waited for that check (a translation again, 0.1-1.4 s
+     * on the translation thread) and then for UAM (0.2-2.7 s) at its first draws in every new area (2026-12-21) */
+    void AddLight(const std::string& vs) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const Gow3AotLight l = Gow3AotLightCheck(vs);
+        light_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (!l.ok) return; /* refused: the game does not keep those either */
+        if (l.fast) {
+            std::string error;
+            if (!PutModule(0, l.fast, l.fast_src, error, true)) {
+                /* no record: the game checks it again and logs UAM's error */
+                if (light_failed++ < 3) AOT_PRINTF("A355: UAM recusou o VS rapido %016llx: %s\n", (unsigned long long)l.fast, error.substr(0, 200).c_str());
+                return;
+            }
+            light_fast++;
+        }
+        const LightRecord rec{l.vs, l.fast, 2, l.block, l.lights, 0, l.flag};
+        std::fwrite(&rec, sizeof(rec), 1, lights);
+        light_ok++;
+    }
     /* false: a stage UAM refused (the program is left out: the console translates it again) */
     bool AddNow(const Key& key, const Gow3AotResult& r) {
         if (!programs.insert({key.vs, key.ps, key.targets, key.rect, r.spec}).second) {
@@ -732,31 +881,14 @@ struct Generated {
             return true;
         }
         for (int st = 0; st < 3; st++) {
-            if (r.src[st].empty() || modules.count(r.module_hash[st])) continue;
-            std::vector<u8> m;
+            if (r.src[st].empty()) continue;
             std::string error;
-            const auto t0 = std::chrono::steady_clock::now();
-#ifndef GOW3_AOT_CONSOLE
-            static const bool no_uam = std::getenv("AOT_SEM_UAM") != nullptr; /* A274c: memory measurement only */
-            const bool ok = no_uam ? (m.assign(16, 0), true) : Gow3AotCompile(st, r.src[st], m, error);
-#else
-            const bool ok = Gow3AotCompile(st, r.src[st], m, error);
-#endif
-            uam_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            if (!ok) {
+            if (!PutModule(st, r.module_hash[st], r.src[st], error)) {
                 if (failed++ < 5) AOT_PRINTF("UAM recusou o estagio %d de %016llx: %s\n", st, (unsigned long long)r.module_hash[st], error.substr(0, 200).c_str());
                 return false;
             }
-            compiled++;
-            std::fwrite(m.data(), 1, m.size(), pack_bin);
-            struct {
-                u64 hash;
-                u32 offset, size;
-            } e{r.module_hash[st], u32(pack_bytes), u32(m.size())};
-            std::fwrite(&e, sizeof(e), 1, pack_idx);
-            pack_bytes += m.size();
-            modules.insert(r.module_hash[st]);
         }
+        if (lights && !r.src[0].empty() && light_checked.insert(r.module_hash[0]).second) AddLight(r.src[0]);
         const u32 size = u32(r.record.size());
         std::fwrite(&size, 4, 1, tcache);
         std::fwrite(r.record.data(), 1, r.record.size(), tcache);
@@ -772,7 +904,7 @@ struct Generated {
 #ifdef GOW3_AOT_ASYNC
         StopAsync();
 #endif
-        for (FILE* f : {tcache, pack_bin, pack_idx})
+        for (FILE* f : {tcache, pack_bin, pack_idx, lights})
             if (f) std::fclose(f);
         if (FILE* f = std::fopen((dir + "/tcache_aot.idx").c_str(), "wb")) {
             const u32 magic = 0x31495447; /* "GTI1" */
@@ -784,8 +916,11 @@ struct Generated {
             std::fwrite(index.data(), sizeof(IndexEntry), index.size(), f);
             std::fclose(f);
         }
-        AOT_PRINTF("gerado: %d programas (%.1f MB) no cache AOT, %d repetidos, %d modulos (%.1f MB) no pacote, UAM %.1f s, %d recusados\n", records,
-                    tcache_bytes / 1048576.0, repeated, compiled, pack_bytes / 1048576.0, uam_s, failed);
+        AOT_PRINTF("gerado: %d programas (%.1f MB) no cache AOT, %d repetidos, %d modulos (%.1f MB) no pacote, %d deles reaproveitados, UAM %.1f s, "
+                   "%d recusados\n", records, tcache_bytes / 1048576.0, repeated, compiled + reused, pack_bytes / 1048576.0, reused, uam_s, failed);
+        if (lights)
+            AOT_PRINTF("A355: %zu VS verificados para as luzes (%.1f s), %d aceitos, %d com o VS rapido no pacote (%d feitos por outro bloco), "
+                       "%d recusados pelo UAM\n", light_checked.size(), light_s, light_ok, light_fast, light_shared, light_failed);
     }
 };
 
@@ -1924,6 +2059,65 @@ std::vector<std::string> RecipeLines(const std::vector<std::pair<u64, u64>>& pai
 
 /* 4. the workers' output joined (tools/aot/juntar.py): one record per program and specialization, one copy of each
  * module, the index rebuilt */
+/* A355: the light checks of a file in the game's format ("LCV1", Gow3LightCull::kCacheVersion, LightRecords); false when
+ * it is missing or of another version */
+bool ReadLights(const std::string& path, std::vector<LightRecord>& out) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char head[4] = {};
+    u32 version = 0;
+    const bool ok = std::fread(head, 1, 4, f) == 4 && !std::memcmp(head, "LCV1", 4) && std::fread(&version, 4, 1, f) == 1 &&
+                    version == Gow3AotLightVersion();
+    LightRecord r;
+    while (ok && std::fread(&r, sizeof(r), 1, f) == 1)
+        if (r.vs && (r.state == 2 || r.state == -1)) out.push_back(r);
+    std::fclose(f);
+    return ok;
+}
+bool WriteLights(const std::string& path, const std::vector<LightRecord>& records) {
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const u32 version = Gow3AotLightVersion();
+    std::fwrite("LCV1", 1, 4, f);
+    std::fwrite(&version, 4, 1, f);
+    std::fwrite(records.data(), sizeof(LightRecord), records.size(), f);
+    const bool ok = !std::ferror(f);
+    return std::fclose(f) == 0 && ok;
+}
+/* the blocks' light checks into out/<the game's file>, one per VS; -1: not written */
+long JoinLights(const std::string& out, const std::vector<std::string>& parts) {
+    const std::string name = Gow3AotLightFile();
+    if (name.empty()) return 0;
+    std::vector<LightRecord> all, part;
+    std::set<u64> seen;
+    for (const auto& dir : parts) {
+        part.clear();
+        ReadLights(dir + "/" + name, part);
+        for (const auto& r : part)
+            if (seen.insert(r.vs).second) all.push_back(r);
+    }
+    return WriteLights(out + "/" + name, all) ? long(all.size()) : -1;
+}
+/* at the install: the checks the game itself kept that the [Y] did not make (programs only the game met), then the
+ * [Y]'s; the file in use kept as .antigo like the packs */
+long InstallLights(const std::string& out, const std::string& install) {
+    const std::string name = Gow3AotLightFile();
+    if (name.empty()) return 0;
+    std::vector<LightRecord> made, old, all;
+    if (!ReadLights(out + "/" + name, made)) return -1;
+    std::set<u64> seen;
+    for (const auto& r : made) seen.insert(r.vs);
+    ReadLights(install + "/" + name, old);
+    long kept = 0;
+    for (const auto& r : old)
+        if (seen.insert(r.vs).second) all.push_back(r), kept++;
+    all.insert(all.end(), made.begin(), made.end());
+    const std::string cur = install + "/" + name, now = out + "/" + name;
+    if (!WriteLights(now, all)) return -1;
+    std::remove((cur + ".antigo").c_str());
+    std::rename(cur.c_str(), (cur + ".antigo").c_str());
+    return std::rename(now.c_str(), cur.c_str()) == 0 ? kept : -1;
+}
 bool JoinParts(const std::string& out, const std::vector<std::string>& parts, size_t& programs, size_t& modules, u64& bytes) {
     struct Entry {
         u64 vs, ps, targets;
@@ -2145,10 +2339,13 @@ int Preload(int argc, char** argv) {
         std::fprintf(stderr, "writing the output failed (disk full?)\n");
         return 1;
     }
-    AOT_PRINTF("done in %.0f min: %zu programs, %zu shader modules, %.0f MB.\n"
-                "Copy tcache_aot.bin, tcache_aot.idx, dksh_pack.bin and dksh_pack.idx to sdmc:/switch/gow3/ (replace the old\n"
-                "dksh_pack files). The \"work\" folder can be deleted.\n",
-                elapsed() / 60, programs, modules, bytes / 1048576.0);
+    const long light_checks = JoinLights(out, parts); /* A355 */
+    const std::string light_file = Gow3AotLightFile();
+    AOT_PRINTF("done in %.0f min: %zu programs, %zu shader modules, %ld light VS checked, %.0f MB.\n"
+                "Copy tcache_aot.bin, tcache_aot.idx, dksh_pack.bin, dksh_pack.idx%s%s to sdmc:/switch/gow3/ (replace the old\n"
+                "files). The \"work\" folder can be deleted.\n",
+                elapsed() / 60, programs, modules, light_checks, bytes / 1048576.0, light_file.empty() || light_checks < 0 ? "" : " and ",
+                light_checks < 0 ? "" : light_file.c_str());
     return 0;
 }
 #endif /* !GOW3_AOT_CONSOLE */
@@ -2382,6 +2579,12 @@ int ConsolePreload(const std::string& wads, const std::string& recipes, const st
             same = std::fread(&magic, 4, 1, ix) == 1 && std::fread(&v, 8, 1, ix) == 1 && v == version_now;
             std::fclose(ix);
         }
+        /* A355: and with the light checks of these light flags (a block made before them is made again: its modules
+         * come from the installed pack, only the faster VS are compiled) */
+        if (const std::string name = Gow3AotLightFile(); same && !name.empty()) {
+            std::vector<LightRecord> unused;
+            same = ReadLights(part + "/" + name, unused);
+        }
         if (!same) continue;
         done_blocks[size_t(k)] = true;
         already++;
@@ -2433,6 +2636,27 @@ int ConsolePreload(const std::string& wads, const std::string& recipes, const st
     std::snprintf(msg, sizeof(msg), "[3/4] traduzindo e compilando %d programas em %d blocos (%d ja feitos), %d threads", all_programs, all_blocks,
                   already, threads);
     say(msg);
+    /* A351: the pack in use, read only (installing renames it to .antigo after the join) */
+    /* a flag file on unless it starts with '0' (A352: written over to turn it off; the console tools cannot delete) */
+    const auto flag_on = [&](const char* name) {
+        FILE* f = install.empty() ? nullptr : std::fopen((install + "/" + name).c_str(), "r");
+        if (!f) return false;
+        const int c = std::fgetc(f);
+        std::fclose(f);
+        return c != '0';
+    };
+    const bool reuse_off = install.empty() || std::getenv("AOT_SEM_REUSO") != nullptr || flag_on("precompilar_sem_reuso");
+    /* A352: compare instead of reusing */
+    const bool verify = !install.empty() && (std::getenv("AOT_VERIFICAR") != nullptr || flag_on("precompilar_verificar"));
+    if (!reuse_off || verify) {
+        g_reuse.Open(install);
+        g_reuse.verify = verify;
+        std::snprintf(msg, sizeof(msg),
+                      verify ? "      verificacao: tudo compilado e comparado com os %zu modulos do pacote instalado"
+                             : "      %zu modulos do pacote instalado podem ser reaproveitados (mesmo GLSL)",
+                      g_reuse.index.size());
+        say(msg);
+    }
     std::vector<std::string> parts;
     for (const auto& j : jobs) parts.push_back(j.part);
     std::atomic<int> next_block{0}, worked{0}, failed{0};
@@ -2447,6 +2671,11 @@ int ConsolePreload(const std::string& wads, const std::string& recipes, const st
     auto work_fn = [&](int core) {
 #ifdef GOW3_AOT_CONSOLE
         gow3_sys_pin_current_thread(core);
+        /* A352c: this thread's stdout and stderr (newlib keeps them per thread) into saida.txt: the translator prints from
+         * here (the interpolated integer fix) and the screen's console is not safe from several threads; with UAM no
+         * longer one at a time the workers wrote to it more often, and the [Y] crashed in ConsoleSwRenderer_drawChar
+         * under the main thread's progress line (2026-12-21) */
+        if (g_tool_log) stdout = g_tool_log, stderr = g_tool_log;
 #else
         (void)core;
 #endif
@@ -2471,6 +2700,7 @@ int ConsolePreload(const std::string& wads, const std::string& recipes, const st
             av.push_back(nullptr);
             const int rc = Validate(int(a.size()), av.data(), &gen);
             gen.Close();
+            if (g_tool_log) std::fflush(g_tool_log); /* A352c: a block's lines kept even if the run dies later */
             double u = uam_total.load();
             while (!uam_total.compare_exchange_weak(u, u + gen.uam_s)) {
             }
@@ -2484,7 +2714,8 @@ int ConsolePreload(const std::string& wads, const std::string& recipes, const st
             worked++;
             std::lock_guard<std::mutex> lk(report_lock);
             char r[160];
-            std::snprintf(r, sizeof(r), "      bloco %d de %d: %d programas, %d modulos novos", k + 1, all_blocks, gen.records, gen.compiled);
+            std::snprintf(r, sizeof(r), "      bloco %d de %d: %d programas, %d modulos novos, %d reaproveitados", k + 1, all_blocks, gen.records, gen.compiled,
+                          gen.reused);
 #ifndef GOW3_AOT_CONSOLE
             if (std::getenv("AOT_MEMLOG")) { /* A274c: the heap in use after each block (the PC test) */
                 const auto mi = mallinfo2();
@@ -2542,6 +2773,13 @@ int ConsolePreload(const std::string& wads, const std::string& recipes, const st
     }
     for (auto& t : pool) pthread_join(t, nullptr);
     if (g_tool_log) std::fclose(g_tool_log), g_tool_log = nullptr;
+    const int reused_total = g_reuse.hits.load(), verified_same = g_reuse.same.load(), verified_differ = g_reuse.differ.load();
+    const bool reuse_was_on = g_reuse.bin != nullptr && !g_reuse.verify, verify_was_on = g_reuse.bin != nullptr && g_reuse.verify;
+    g_reuse.Close(); /* A351: before the install renames the pack, and on every way out */
+    {
+        std::lock_guard<std::mutex> lk(g_fast_made_lock);
+        std::unordered_map<u64, std::vector<u8>>().swap(g_fast_made); /* A355: the game starts next in this process */
+    }
     Shader::gow3_walker_rewind(); /* A274c: no translation left; the game starts next in this process */
     {
         std::lock_guard<std::mutex> lk(report_lock);
@@ -2558,6 +2796,14 @@ int ConsolePreload(const std::string& wads, const std::string& recipes, const st
         say("parado: os blocos sem \"feito\" recomecam na proxima vez");
         return 2;
     }
+    if (reuse_was_on) {
+        std::snprintf(msg, sizeof(msg), "      modulos reaproveitados do pacote anterior: %d", reused_total);
+        say(msg);
+    }
+    if (verify_was_on) {
+        std::snprintf(msg, sizeof(msg), "      verificacao: %d modulos iguais ao pacote anterior, %d diferentes", verified_same, verified_differ);
+        say(msg);
+    }
     say("[4/4] juntando a saida...");
     size_t programs = 0, modules = 0;
     u64 bytes = 0;
@@ -2565,8 +2811,13 @@ int ConsolePreload(const std::string& wads, const std::string& recipes, const st
         say("a gravacao da saida falhou (SD cheio?)");
         return 1;
     }
-    std::snprintf(msg, sizeof(msg), "pronto em %.1f min: %zu programas, %zu modulos, %.0f MB em %s", elapsed() / 60, programs, modules,
-                  bytes / 1048576.0, out.c_str());
+    const long light_checks = JoinLights(out, parts); /* A355 */
+    if (light_checks < 0) {
+        say("a gravacao das verificacoes de luzes falhou (SD cheio?)");
+        return 1;
+    }
+    std::snprintf(msg, sizeof(msg), "pronto em %.1f min: %zu programas, %zu modulos, %ld VS de luzes verificados, %.0f MB em %s", elapsed() / 60,
+                  programs, modules, light_checks, bytes / 1048576.0, out.c_str());
     if (max <= 0 && !install.empty()) {
         /* the whole game: in place of the pre-loading cache the game reads (the old one kept as .antigo) */
         say(msg);
@@ -2594,6 +2845,15 @@ int ConsolePreload(const std::string& wads, const std::string& recipes, const st
                 std::remove(old.c_str());
                 std::rename(cur.c_str(), old.c_str());
             }
+        /* A355: the light checks with the pack they name (the game's own checks kept after them) */
+        if (moved) {
+            const long kept = InstallLights(out, install);
+            if (kept < 0) say("as verificacoes de luzes nao foram instaladas (o jogo as refaz)");
+            else if (kept > 0) {
+                std::snprintf(msg, sizeof(msg), "      %ld verificacoes de luzes do proprio jogo mantidas", kept);
+                say(msg);
+            }
+        }
         std::snprintf(msg, sizeof(msg), moved ? "instalado em %s (os anteriores ficaram como .antigo)" : "a instalacao em %s falhou: os arquivos estao em precompilado",
                       install.c_str());
     }
@@ -2610,6 +2870,7 @@ extern "C" int gow3_precompilar(const char* wads, const char* recipes, const cha
                                 int (*progress)(int done, int total), int (*keepalive)(const char* what, int done, int total)) {
     AmdGpu::no_msaa = true;
     Gow3AotUamInit();
+    Gow3AotLightInit(); /* A355 */
     static int (*s_progress)(int, int);
     static int (*s_keepalive)(const char*, int, int);
     s_progress = progress;
@@ -2630,6 +2891,7 @@ extern "C" int gow3_precompilar(const char* wads, const char* recipes, const cha
 int main(int argc, char** argv) {
     /* as gow3_dk_init sets it on the console: the game's multisampled images read as single-sampled ones */
     AmdGpu::no_msaa = true;
+    Gow3AotLightInit(); /* A355: the game's default light flags (no SD card here) */
 #ifdef GOW3_AOT_PARALLEL_TEST
     /* the console's driver on the PC (A211): gow3_aot paralelo <WADs> <recipes> <out> <max>; AOT_THREADS */
     if (argc >= 6 && std::string(argv[1]) == "paralelo") {

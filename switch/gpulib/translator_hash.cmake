@@ -5,6 +5,7 @@
 # Of gpu/shim only common/ and core/, the shims the Switch build uses (2026-12-08): the PC port's headers there
 # (imgui, tracy, sdl_window, ...) are not in the OlympusPort repository, and hashing them made a build from it
 # disagree with one from the full tree.
+# gow3_psorder.h (A349): the A344/A348 rewrite of the GLSL before UAM, on by default (dk_ps_sink 9).
 #   cmake -DROOT=<repo> -DOUT=<header> -P translator_hash.cmake
 file(GLOB_RECURSE FILES
     ${ROOT}/gpu/shadps4/shader_recompiler/*.cpp ${ROOT}/gpu/shadps4/shader_recompiler/*.h
@@ -12,7 +13,8 @@ file(GLOB_RECURSE FILES
 list(APPEND FILES
     ${ROOT}/switch/gpulib/shim/gow3_shader.cpp ${ROOT}/switch/gpulib/shim/gow3_shader.h
     ${ROOT}/switch/gpulib/shim/gow3_shader_internal.h ${ROOT}/switch/gpulib/shim/gow3_render_common.cpp
-    ${ROOT}/switch/gpulib/shim/gow3_render_common.h ${ROOT}/third_party/SPIRV-Cross/spirv_glsl.cpp)
+    ${ROOT}/switch/gpulib/shim/gow3_render_common.h ${ROOT}/third_party/SPIRV-Cross/spirv_glsl.cpp
+    ${ROOT}/switch/gpulib/shim/gow3_psorder.h)
 list(SORT FILES)
 set(ALL "")
 # Lines between "/* GOW3_HASH_IGNORE_BEGIN */" and "/* GOW3_HASH_IGNORE_END */" (each a whole line) are left out:

@@ -43,3 +43,16 @@ void Gow3AotUamInit();
 /* stage 0 VS, 1 GS, 2 PS: the UAM module (DKSH) the console would compile from `src` */
 bool Gow3AotCompile(int stage, const std::string& src, std::vector<uint8_t>& out, std::string& error);
 void Gow3AotSamplerModesInSpec(bool on);
+/* A355: the light check of a program's VS as the game makes it (LightCullJob), and the faster VS the game would then
+ * compile for it: the [Y] keeps both, so the game takes them at the program's first draw */
+struct Gow3AotLight {
+    bool ok = false;           /* accepted: the game keeps it in its saved checks file */
+    uint64_t vs = 0, fast = 0; /* module hashes: the checked VS's, its faster VS's (0: none) */
+    int8_t block = -1, lights = -1;
+    int32_t flag = -1;
+    std::string fast_src;
+};
+void Gow3AotLightInit(); /* the game's light flags from the SD card (once, before the threads) */
+Gow3AotLight Gow3AotLightCheck(const std::string& vs);
+std::string Gow3AotLightFile(); /* the saved checks' file of those flags; empty: the game makes no faster VS */
+uint32_t Gow3AotLightVersion();

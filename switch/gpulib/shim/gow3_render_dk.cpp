@@ -56,6 +56,7 @@ extern "C" volatile uint64_t g_gow3_video_pictures; /* hle_thread.c: video decod
 #include "gow3_shader_internal.h"
 #include "gow3_texture_decode.h"
 #include "gow3_lightcull.h"
+#include "gow3_psorder.h"
 #include "gow3_translator_hash.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/info.h"
@@ -2495,6 +2496,30 @@ int ConvertToUboCached(std::string& glsl, uint16_t mask) {
 }
 
 /* Translation and what the draws need from the sources (either thread); the UAM sources in src */
+/* A344 (2026-12-19): UAM allocates registers in the order of the GLSL, and the translation writes a stage as the
+ * original did: every texture read and its arithmetic first, the sums that use them at the end. A blur at 512x320
+ * (25 reads, each decoded from sRGB: 9 values kept per read) took 226 registers, so few warps per SM and 3.3 ms
+ * a frame. Each single-assignment temporary of main()'s top level (a line "    T _N = expr;") goes down to just
+ * before its first user: 226 -> 103 registers there, ~50 -> ~30 in the lit stages. Lines of any other kind
+ * (assignments, blocks, declarations without a value) are walls nothing crosses, so a read never moves past a
+ * write or into a branch; temporaries only cross other temporaries' declarations, which write nothing else.
+ * sdmc:/switch/gow3/dk_ps_sink (a number): 1 the arithmetic only, +2 the texture reads too, +4 the vertex stages,
+ * +16 A350 (the VS outputs the pixel stage never reads become globals: Gow3PsOrder::StripUnreadOutputs),
+ * +8 A348 (the reads of the filters with 12 or more in the order their sums take them, 4 in flight:
+ * Gow3PsOrder::ScheduleReads, gow3_psorder.h) (its own translation cache). Gaia, per pixel: 1 the blur 4.5 -> 2.5 ms a frame, the
+ * other full-screen passes 10-37% less; 3 (texture reads too) made two 46-register passes 21-25% slower (each read's
+ * latency exposed) and the blur only 4% faster. Repeated expressions taken out too (the blur asked textureSize and
+ * divided by it 25 times a pixel): UAM's backend already shares them, the same module (out/experimentos/A344_cse). */
+/* A349 (2026-12-21): 9 (A344 mode 1 + A348) by default, after save 9 on the console: the blur 4.5 -> 1.2 ms, ~-3.5 ms of
+ * GPU a frame. The file, when it holds a number, sets another mode (0 = off; its own cache tcache_r2_af<N>.bin) */
+constexpr int kPsSinkDefault = 9;
+int g_ps_sink = kPsSinkDefault;
+std::atomic<uint64_t> g_sink_moved{0}, g_sink_stages{0};
+std::atomic<uint64_t> g_order_stages{0}, g_order_reads{0}, g_order_split{0}, g_order_merged{0}, g_order_refused{0}; /* A348 */
+std::atomic<uint64_t> g_strip_stages{0}, g_strip_outputs{0}; /* A350 */
+
+/* SinkMovable, SinkDeclarations (A344) and Gow3PsOrder::ScheduleReads (A348): gow3_psorder.h */
+
 bool PrepareProgram(DkProgram& p, const Regs& regs, bool rect, std::string src[StageCount], std::string& error,
                     std::string& stage) {
     stage = "traducao VS";
@@ -2625,6 +2650,34 @@ bool PrepareProgram(DkProgram& p, const Regs& regs, bool rect, std::string src[S
     if (!g_no_bounds) {
         BoundStorageAccesses(src[StageVs]);
         BoundStorageAccesses(src[StagePs]);
+    }
+    if (g_ps_sink) { /* A344 */
+        const int moved = SinkDeclarations(src[StagePs], g_ps_sink & 2) + (g_ps_sink & 4 ? SinkDeclarations(src[StageVs], g_ps_sink & 2) : 0);
+        g_sink_moved += moved;
+        const uint64_t stages = ++g_sink_stages;
+        if (stages <= 2 || stages % 200 == 0)
+            Log("[deko3d] A344: " + std::to_string(stages) + " programas, " + std::to_string(g_sink_moved.load()) + " temporarios descidos");
+        Gow3PsOrder::Stats st;
+        if ((g_ps_sink & 8) && Gow3PsOrder::ScheduleReads(src[StagePs], 4, st)) { /* A348 */
+            g_order_reads += st.reads;
+            g_order_split += st.split;
+            g_order_merged += st.merged;
+            g_order_refused += st.refused;
+            const uint64_t n = ++g_order_stages;
+            if (n <= 4 || n % 50 == 0)
+                Log("[deko3d] A348: " + std::to_string(n) + " filtros, " + std::to_string(g_order_reads.load()) + " leituras na ordem das somas, " +
+                    std::to_string(g_order_split.load()) + " coordenadas separadas, " + std::to_string(g_order_merged.load()) + " repetidos, " +
+                    std::to_string(g_order_refused.load()) + " trechos recusados");
+        }
+    }
+    if ((g_ps_sink & 16) && !rect) { /* A350 (dk_ps_sink +16): the VS outputs the pixel stage never reads, plain globals */
+        const int made = Gow3PsOrder::StripUnreadOutputs(src[StageVs], src[StagePs]);
+        if (made) {
+            g_strip_outputs += made;
+            const uint64_t n = ++g_strip_stages;
+            if (n <= 4 || n % 200 == 0)
+                Log("[deko3d] A350: " + std::to_string(n) + " VS, " + std::to_string(g_strip_outputs.load()) + " saidas que o PS nao le viraram globais");
+        }
     }
     if (g_dump_glsl) { /* the sources UAM gets, per program */
         mkdir("sdmc:/switch/gow3/glsl", 0777);
@@ -2916,7 +2969,10 @@ bool LoadModuleData(uint64_t hash, std::vector<uint8_t>& out) {
 
 void SaveModule(uint64_t hash, const std::vector<uint8_t>& data) {
     if (PackAppend(hash, data)) return;
-    const std::string path = ModulePath(hash), temp = path + ".tmp";
+    /* the temporary name per thread (A352: two threads may compile the same stage at the same time) */
+    char tag[24];
+    std::snprintf(tag, sizeof(tag), ".tmp%zx", std::hash<std::thread::id>{}(std::this_thread::get_id()) & 0xffffff);
+    const std::string path = ModulePath(hash), temp = path + tag;
     FILE* f = std::fopen(temp.c_str(), "wb");
     if (!f) return;
     const bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
@@ -2929,11 +2985,11 @@ void SaveModule(uint64_t hash, const std::vector<uint8_t>& data) {
  * cached module from an older build or a compiler that depends on leftover state (debug) */
 bool g_verify_uam = false;
 
-std::mutex g_uam_lock; /* gow3_uam_compile, from any thread */
+std::mutex g_verify_lock; /* VerifyModule's counts (A352: UAM itself no longer takes a lock) */
 
 void VerifyModule(int stage, const std::string& src, uint64_t hash, const std::vector<uint8_t>& used, bool from_disk) {
-    std::lock_guard<std::mutex> uam_lock(g_uam_lock);
-    static char log[4096];
+    std::lock_guard<std::mutex> verify_lock(g_verify_lock);
+    char log[4096];
     std::vector<uint8_t> runs[2];
     for (auto& run : runs) {
         size_t size = 0;
@@ -2993,11 +3049,12 @@ bool BuildModule(int stage, const std::string& src, std::vector<uint8_t>& out, s
         if (g_verify_uam) VerifyModule(stage, src, hash, out, true);
         return true;
     }
-    /* UAM's Mesa 19 compiler keeps global state (types, ralloc contexts): one compile at a time.
-     * The compile thread and the GPU thread (compute kernels) both compile; together they
-     * crashed in glsl_type::std140_base_alignment (log 134) */
-    std::lock_guard<std::mutex> uam_lock(g_uam_lock);
-    static char log[4096];
+    /* A352 (2026-12-21): no lock. UAM's Mesa 19 shared its GLSL types and built-in functions between compiles with
+     * mutexes its threads.h made no-ops, and had one context: the compile thread and the GPU thread (compute kernels)
+     * compiling together crashed in glsl_type::std140_base_alignment (log 134), and from then on g_uam_lock let one
+     * compile run at a time. Now real mutexes, a context per compile and the report per thread (third_party/uam,
+     * gow3_uam.cpp): modules byte for byte the same, ThreadSanitizer clean (out/experimentos/A352) */
+    char log[4096];
     size_t size = 0;
     void* module = gow3_uam_compile(UamStageOf[stage], src.c_str(), &size, log, sizeof(log));
     if (!module) {
@@ -3056,6 +3113,42 @@ struct FastVsJob {
 std::deque<std::shared_ptr<FastVsJob>> g_fast_jobs; /* under g_uam_jobs_lock */
 /* live_cmd "luzrapida 0|1" binds them or not; sdmc:/switch/gow3/dk_sem_luzrapida: not even made */
 bool g_fast_lights = true, g_fast_lights_make = true;
+/* A346 (on by default; sdmc:/switch/gow3/dk_luz_enderecos starting with '0' turns it off): the faster VS also through
+ * Gow3LightCull::SimplifyLoops (the light record's index from the loop index, the loop's own bound); its own
+ * luzes_verificadas_e.bin */
+bool g_light_simplify = true;
+std::atomic<uint32_t> g_simplify_ok{0}, g_simplify_refused{0};
+
+/* The faster VS of a checked light VS (A277 FastLoops, then A346 SimplifyLoops unless turned off): the check job's and,
+ * since A355, the [Y]'s (game false: its threads neither write the game's log nor count in the game's light line) */
+std::string MakeFastVs(const std::string& vs, std::string* fast_why, bool game) {
+    std::string fast = Gow3LightCull::FastLoops(vs, fast_why);
+    if (g_light_simplify && !fast.empty()) { /* A346 */
+        std::string why;
+        std::string simpler = Gow3LightCull::SimplifyLoops(fast, &why);
+        if (!simpler.empty()) {
+            fast.swap(simpler);
+            if (game) g_simplify_ok++;
+        } else if (game && g_simplify_refused++ < 8) {
+            Log("[deko3d] A346: VS de luzes sem os indices simples (" + why + ")");
+        }
+    }
+    return fast;
+}
+
+/* The light flags from the SD card (gow3_dk_init, and the [Y] before it: A355 makes the same faster VS the game would) */
+bool g_light_cull = true; /* live_cmd "lightcull 0|1"; sdmc:/switch/gow3/dk_no_lightcull: off */
+void ReadLightFlags() {
+    g_light_cull = !FlagFile("dk_no_lightcull");
+    g_fast_lights_make = !FlagFile("dk_sem_luzrapida");
+    g_light_simplify = true;
+    if (FILE* f = std::fopen("sdmc:/switch/gow3/dk_luz_enderecos", "rb")) { /* A346, on unless the file says '0' */
+        g_light_simplify = std::fgetc(f) != '0';
+        std::fclose(f);
+    }
+}
+/* the saved checks' file of these flags (A282; A346 keeps its own: its faster VS are other modules) */
+std::string LightSavedName() { return g_light_simplify ? "luzes_verificadas_e.bin" : "luzes_verificadas.bin"; }
 uint32_t g_fast_ready = 0, g_fast_queued = 0, g_fast_other_hash = 0, g_fast_refused = 0, g_fast_failed = 0, g_fast_regen = 0;
 /* the translation cache's modules read at start (PreloadModules), shown next to the frame rate */
 std::atomic<uint32_t> g_preload_done{0}, g_preload_total{0};
@@ -3197,7 +3290,7 @@ void RunLightCullJob(LightCullJob& job) {
     else job.check.why = ("traducao falhou: " + stage + " " + error).substr(0, 160);
     if (job.check.ok) {
         job.vs_hash = SourceHash(src[StageVs], StageVs);
-        job.fast_vs = Gow3LightCull::FastLoops(src[StageVs], &job.fast_why);
+        job.fast_vs = MakeFastVs(src[StageVs], &job.fast_why, true);
     }
     job.spec = tmp.spec;
     job.ms = MsSince(t0);
@@ -3269,7 +3362,7 @@ std::shared_ptr<CompileJob> NextUamJob() {
     return job;
 }
 
-std::atomic<int> g_uam_running{0}; /* UAM compiles under way (they take g_uam_lock one at a time) */
+std::atomic<int> g_uam_running{0}; /* UAM compiles under way */
 void UamOne(const std::shared_ptr<CompileJob>& job) {
     job->uam_wait_ms = MsSince(job->translated);
     g_uam_running++;
@@ -3324,8 +3417,8 @@ void CompileMain(void*) {
 /* A258: compile bursts. A new area brings 20+ programs the caches lack (a tester's entry to Hades' area: 22 queued) and
  * the two threads on core 3, at the lowest priority on the system's core, took 1-3 s a program there: 20-35 s of "SH"
  * with objects missing. While g_burst_min or more wait, helpers on cores 0 and 2 run above the game's hosts (0x2B, the
- * hosts 0x2C) and take jobs from both queues: UAM first when no UAM compile runs (its Mesa keeps global state: one at a
- * time, g_uam_lock), else a translation. The game stalls a few seconds instead (the user's goal: a burst in <= 5 s).
+ * hosts 0x2C) and take jobs from both queues: UAM first when no UAM compile runs (until A352 UAM ran one compile at
+ * a time, g_uam_lock), else a translation. The game stalls a few seconds instead (the user's goal: a burst in <= 5 s).
  * sdmc:/switch/gow3/dk_burst N helpers (default 0 = off since 2026-12-11, up to 2), live_cmd "burst N", "burstmin N" (default 3) */
 int g_burst_helpers = 0, g_burst_min = 3;
 std::atomic<uint64_t> g_burst_jobs{0};
@@ -3489,6 +3582,7 @@ constexpr uint32_t TCacheMagic = 0x31435447; /* "GTC1" */
  * one in use held translations of older builds); the old file is left as it is */
 bool g_tcache_fresh = false;
 std::string TCachePathFor() {
+    if (g_ps_sink != kPsSinkDefault) return "sdmc:/switch/gow3/tcache_r2_af" + std::to_string(g_ps_sink) + ".bin"; /* A344/A349 */
     if (g_tcache_fresh) return "sdmc:/switch/gow3/tcache_r2.bin";
     if (g_vs_noprecise && g_gow3_wqm) return "sdmc:/switch/gow3/tcache_vsnp_wqm.bin";
     if (g_vs_noprecise) return "sdmc:/switch/gow3/tcache_vsnp.bin";
@@ -3514,6 +3608,7 @@ uint64_t TCacheVersion() {
         h = (h ^ v) * 1099511628211ull;
     if (!g_ubo_pick) h = (h ^ 0x200) * 1099511628211ull; /* 6: uniform reads by known component (log 171); dk_ubo_pick: the format 5 cache */
     if (g_vs_noprecise) h = (h ^ 0x400) * 1099511628211ull; /* its own file anyway (TCachePathFor) */
+    if (g_ps_sink) h = (h ^ (0x1000ull * uint64_t(g_ps_sink))) * 1099511628211ull; /* A344 */
     if (g_vs_noprecise && g_vs_invariant) h = (h ^ 0x800) * 1099511628211ull; /* A299: VS with invariant gl_Position */
     /* the translator's sources (translator_hash.cmake, session 218): a translation of an older
      * translator is never taken again (the blood and the water particles, gone with the cache on) */
@@ -4766,8 +4861,7 @@ const uint32_t* g_vs_buf_data[LcMaxBuffers];
 uint32_t g_vs_buf_bytes[LcMaxBuffers];
 bool g_vs_buf_ubo[LcMaxBuffers];
 uint32_t g_vs_buf_count = 0;
-bool g_light_cull = true;
-int g_lc_inflight = 0;
+int g_lc_inflight = 0; /* g_light_cull: with the light flags (ReadLightFlags) */
 uint32_t g_lc_prog_ok = 0, g_lc_prog_refused = 0;
 struct LightCullStats {
     uint64_t draws = 0, cut = 0, unverified = 0, skinned = 0, instanced = 0, nobox = 0, upfail = 0;
@@ -4904,11 +4998,12 @@ std::unordered_map<uint64_t, LcSaved> g_lc_saved; /* the GPU thread's */
 FILE* g_lc_saved_file = nullptr;
 bool g_lc_saved_loaded = false;
 uint64_t g_lc_saved_hits = 0, g_lc_saved_new = 0, g_lc_saved_lost = 0;
-constexpr const char* LcSavedPath = "sdmc:/switch/gow3/luzes_verificadas.bin";
+std::string LcSavedPath = "sdmc:/switch/gow3/luzes_verificadas.bin";
 
 void LcSavedLoad() {
     g_lc_saved_loaded = true;
-    if (FILE* f = std::fopen(LcSavedPath, "rb")) {
+    LcSavedPath = "sdmc:/switch/gow3/" + LightSavedName(); /* A346 */
+    if (FILE* f = std::fopen(LcSavedPath.c_str(), "rb")) {
         char head[4] = {};
         uint32_t version = 0;
         if (std::fread(head, 1, 4, f) == 4 && !std::memcmp(head, "LCV1", 4) && std::fread(&version, 4, 1, f) == 1 &&
@@ -4921,14 +5016,14 @@ void LcSavedLoad() {
     }
     /* missing, another version or empty: a new file */
     const bool fresh = g_lc_saved.empty();
-    g_lc_saved_file = std::fopen(LcSavedPath, fresh ? "wb" : "ab");
+    g_lc_saved_file = std::fopen(LcSavedPath.c_str(), fresh ? "wb" : "ab");
     if (g_lc_saved_file && fresh) {
         const uint32_t version = Gow3LightCull::kCacheVersion;
         std::fwrite("LCV1", 1, 4, g_lc_saved_file);
         std::fwrite(&version, 4, 1, g_lc_saved_file);
         std::fflush(g_lc_saved_file);
     }
-    Log("[deko3d] luzes por objeto: " + std::to_string(g_lc_saved.size()) + " verificacoes lidas do SD (luzes_verificadas.bin)");
+    Log("[deko3d] luzes por objeto: " + std::to_string(g_lc_saved.size()) + " verificacoes lidas do SD (" + LcSavedPath.substr(LcSavedPath.rfind('/') + 1) + ")");
 }
 
 void LcSavedPut(uint64_t vs, const LcSaved& s) {
@@ -5560,14 +5655,18 @@ void BindStageBuffers(Gow3::TranslatedStage& st, const Shader::ShaderParams& par
             static const uint32_t zero_ubo[64] = {};
             const uint32_t ubo_bytes = data != zero ? std::min<uint32_t>(bytes, DK_UNIFORM_BUF_MAX_SIZE) : sizeof(zero_ubo);
             static uint32_t lights_copy[1024]; /* room for a counts block past 256 bytes */
+            bool copied = false; /* a copy in a static buffer: its own upload (UploadShared keys by address: every later
+                                  * copy in the frame got the first one, world matrix included, until 2026-12-21) */
             if (g_eq_lights_off && stage == DkStage_Vertex && data != zero && ubo_bytes <= sizeof(lights_copy) &&
                 IsLightCounts(static_cast<const uint32_t*>(data), ubo_bytes)) {
                 std::memcpy(lights_copy, data, ubo_bytes);
                 lights_copy[36] = lights_copy[40] = lights_copy[44] = 0;
                 data = lights_copy;
+                copied = true;
                 g_eq_lights_cut++;
             }
-            const DkGpuAddr ubo = data != zero ? (patched ? Upload(data, ubo_bytes, DK_UNIFORM_BUF_ALIGNMENT, UpBuffers) : UploadShared(data, ubo_bytes))
+            const DkGpuAddr ubo = data != zero ? (patched || copied ? Upload(data, ubo_bytes, DK_UNIFORM_BUF_ALIGNMENT, UpBuffers)
+                                                                    : UploadShared(data, ubo_bytes))
                                                : UploadShared(zero_ubo, sizeof(zero_ubo));
             if (ubo)
                 dkCmdBufBindUniformBuffer(g_cmd, stage, UboFirstBinding + i, ubo,
@@ -10385,9 +10484,11 @@ extern "C" int gow3_dk_present(uint64_t address, uint32_t width, uint32_t height
                 Log(up);
                 std::snprintf(up, sizeof(up), "[deko3d] luzes rapidas (luzrapida %d): %u programas com o VS rapido, %u na fila, %u com outro GLSL, "
                               "%u recusados, %u falharam, %u sem o modulo no SD (verificados de novo); verificacoes do SD: %llu usadas, %llu novas, "
-                              "%zu no arquivo", int(g_fast_lights), g_fast_ready,
+                              "%zu no arquivo; A346 indices %d: %u simplificados, %u recusados",
+                              int(g_fast_lights), g_fast_ready,
                               g_fast_queued - g_fast_ready - g_fast_failed - g_fast_regen, g_fast_other_hash, g_fast_refused, g_fast_failed, g_fast_regen,
-                              (unsigned long long)g_lc_saved_hits, (unsigned long long)g_lc_saved_new, g_lc_saved.size());
+                              (unsigned long long)g_lc_saved_hits, (unsigned long long)g_lc_saved_new, g_lc_saved.size(),
+                              int(g_light_simplify), g_simplify_ok.load(), g_simplify_refused.load());
                 Log(up);
             }
             g_lcs = LightCullStats{};
@@ -10640,8 +10741,7 @@ extern "C" int gow3_dk_init(int window_width, int window_height) {
     g_no_cull = FlagFile("dk_no_cull");
     g_no_compute = FlagFile("dk_no_compute");
     g_no_early_z = FlagFile("dk_no_early_z");
-    g_light_cull = !FlagFile("dk_no_lightcull");
-    g_fast_lights_make = !FlagFile("dk_sem_luzrapida");
+    ReadLightFlags(); /* dk_no_lightcull, dk_sem_luzrapida, dk_luz_enderecos (logged below) */
     if (FlagFile("dk_sem_rpmalloc")) gow3_rp_threads_set(0); /* A283 */
     g_log_ingredients = FlagFile("dk_ingredients");
     g_own_recipes = !FlagFile("dk_sem_receitas");
@@ -10651,6 +10751,19 @@ extern "C" int gow3_dk_init(int window_width, int window_height) {
     g_gpu_prof = FlagFile("dk_gpu_prof");
     g_auto_stamp_on = FlagFile("dk_quadro_medido");
     g_ps_precise = FlagFile("dk_ps_precise");
+    if (FILE* f = std::fopen("sdmc:/switch/gow3/dk_ps_sink", "rb")) { /* A344 */
+        char text[8] = {};
+        const size_t n = std::fread(text, 1, sizeof(text) - 1, f);
+        std::fclose(f);
+        text[n] = 0;
+        /* A349: only a number counts; anything else (the test scripts leave "padrao") keeps the default */
+        if (text[0] >= '0' && text[0] <= '9') g_ps_sink = std::max(0, std::min(31, std::atoi(text)));
+    }
+    if (g_ps_sink == kPsSinkDefault) Log("[deko3d] A344+A348 (dk_ps_sink " + std::to_string(g_ps_sink) + ", padrao): temporarios ate o primeiro uso, leituras dos filtros na ordem das somas");
+    else Log("[deko3d] dk_ps_sink " + std::to_string(g_ps_sink) + (g_ps_sink ? ": temporarios descem ate o primeiro uso" : ": A344/A348 desligadas") +
+             " (cache tcache_r2_af" + std::to_string(g_ps_sink) + ".bin)");
+    Log(g_light_simplify ? "[deko3d] A346: o VS rapido das luzes le cada luz pelo indice do laco"
+                         : "[deko3d] dk_luz_enderecos 0: A346 desligada (o VS rapido das luzes com a cadeia de bytes)");
     g_vs_noprecise = !FlagFile("dk_vs_precise");
     g_vs_invariant = !FlagFile("dk_vs_no_invariant");
     if (!g_vs_invariant) Log("[deko3d] dk_vs_no_invariant: posicao dos VS sem invariant (A298)");
@@ -11072,10 +11185,30 @@ void Gow3AotUamInit() {
     gow3_uam_set_safe_sched(g_safe_sched);
     gow3_uam_set_ldg(g_ldg ? 1 : 0);
 }
+/* A355: LightCullJob's check and LightCullCollect's acceptance, on the GLSL the [Y] made (the program's own VS: the
+ * game looks the result up by that module's hash) */
+void Gow3AotLightInit() { ReadLightFlags(); }
+Gow3AotLight Gow3AotLightCheck(const std::string& vs) {
+    Gow3AotLight r;
+    if (!g_light_cull || !g_fast_lights_make || vs.empty()) return r;
+    const Gow3LightCull::Check c = Gow3LightCull::CheckShader(vs);
+    if (!c.ok || c.block_binding < int(UboFirstBinding) || c.lights_binding < int(UboFirstBinding) || c.block_binding == c.lights_binding)
+        return r;
+    r.ok = true;
+    r.vs = SourceHash(vs, StageVs);
+    r.block = int8_t(c.block_binding - int(UboFirstBinding));
+    r.lights = int8_t(c.lights_binding - int(UboFirstBinding));
+    r.flag = c.flag_word;
+    r.fast_src = MakeFastVs(vs, nullptr, false);
+    if (!r.fast_src.empty()) r.fast = SourceHash(r.fast_src, StageVs);
+    return r;
+}
+/* none when the game makes no faster VS (a record without one would keep it from making them later) */
+std::string Gow3AotLightFile() { return g_light_cull && g_fast_lights_make ? LightSavedName() : std::string(); }
+uint32_t Gow3AotLightVersion() { return Gow3LightCull::kCacheVersion; }
 bool Gow3AotCompile(int stage, const std::string& src, std::vector<uint8_t>& out, std::string& error) {
-    /* one at a time (A211: the console's pre-loading translates on several threads; UAM is not reentrant) */
-    std::lock_guard<std::mutex> uam(g_uam_lock);
-    static char log[4096];
+    /* A352: the [Y]'s threads compile at the same time (before: one at a time, g_uam_lock; see BuildModule) */
+    char log[4096];
     size_t size = 0;
     void* module = gow3_uam_compile(UamStageOf[stage], src.c_str(), &size, log, sizeof(log));
     if (!module) {

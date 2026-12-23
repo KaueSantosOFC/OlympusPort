@@ -143,9 +143,11 @@ shaders, **[X]** cambia el idioma y **[−]** cambia el modo de reloj; estos dos
 ### Shaders
 
 En el primer inicio, **[Y]** en la pantalla inicial precompila la caché de shaders de todo el juego en la consola
-(unos 45 minutos). Usa las recetas de [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked)
+(cerca de una hora). Usa las recetas de [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked)
 (`recipes-hash2-aes.bin`, GPL v2 o posterior): descarga el archivo de allí y elígelo en la ventana (o
 `--receitas <archivo>`), o cópialo a `sdmc:/switch/gow3/`. Sin la caché, los shaders se compilan mientras juegas.
+Cuando una actualización cambia el traductor de shaders (las notas de la versión lo avisan), haz el [Y] de nuevo:
+reutiliza los módulos que no cambiaron y tarda menos.
 
 **No compartas el paquete:** está hecho con tu copia del juego.
 

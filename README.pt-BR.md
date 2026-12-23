@@ -140,10 +140,12 @@ A tela inicial espera 30 segundos antes de abrir o jogo. **[A]** joga na hora, *
 
 ### Shaders
 
-Na primeira abertura, **[Y]** na tela inicial pré-compila o cache de shaders do jogo inteiro no console (uns
-45 minutos). Ele usa as receitas do [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked)
+Na primeira abertura, **[Y]** na tela inicial pré-compila o cache de shaders do jogo inteiro no console (cerca
+de uma hora). Ele usa as receitas do [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked)
 (`recipes-hash2-aes.bin`, GPL v2 ou posterior): baixe o arquivo de lá e escolha na janela (ou `--receitas <arquivo>`),
 ou copie para `sdmc:/switch/gow3/`. Sem o cache, os shaders compilam enquanto você joga.
+Quando uma atualização muda o tradutor de shaders (as notas da versão avisam), faça o [Y] de novo: ele reaproveita os
+módulos que não mudaram e leva menos tempo.
 
 **Não distribua o pacote:** ele é feito da sua cópia do jogo.
 

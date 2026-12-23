@@ -3,6 +3,7 @@
  * reached through explicit template instantiations (which may name private members) and the
  * module is laid out exactly as DekoCompiler::OutputDksh does. */
 #include "compiler_iface.h"
+#include "uam_log.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -45,10 +46,16 @@ extern "C" void* gow3_uam_compile(int stage, const char* glsl, size_t* size, cha
     if (size) *size = 0;
     if (log && log_size) log[0] = 0;
     if (stage < Gow3UamVertex || stage > Gow3UamCompute || !glsl) return nullptr;
-    /* the compiler reports on stderr: into `log` for the time of the call (this thread only) */
-    FILE* old_err = stderr;
+    /* the compiler's report: into `log` for the time of the call, on this thread only. UAM's own messages through
+     * uam_set_log_file (A352: compiles on several threads at once); on the Switch also this thread's stderr (newlib keeps
+     * stdout/stderr per thread, _REENT): Mesa writes some messages to stderr directly, and they must not reach the
+     * screen's console from a worker thread (A352b: the [Y] crashed writing to the console, 2026-12-21) */
     FILE* mem = log && log_size > 1 ? fmemopen(log, log_size, "w") : nullptr;
+    if (mem) uam_set_log_file(mem);
+#ifdef __NEWLIB__
+    FILE* old_err = stderr;
     if (mem) stderr = mem;
+#endif
     std::vector<uint8_t> out;
     {
         DekoCompiler compiler{pipeline_stage(stage)};
@@ -80,7 +87,10 @@ extern "C" void* gow3_uam_compile(int stage, const char* glsl, size_t* size, cha
         }
     }
     if (mem) {
+        uam_set_log_file(nullptr);
+#ifdef __NEWLIB__
         stderr = old_err;
+#endif
         fclose(mem);
     }
     if (out.empty()) return nullptr;

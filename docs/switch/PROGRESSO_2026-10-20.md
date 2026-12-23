@@ -5921,3 +5921,80 @@ sessao compara.
   as primeiras paradas de cada tipo vao para o log ("[SOM] A359"). E o outro caminho do sintoma da A322
   (som_contador.c, a leitura do contador de instancias).
 - Console (save da Cidade de Olimpia ate a luta do Helios): sem erro, nenhuma voz parada nesse trecho (o caso e raro).
+
+## 2026-12-23 — A344/A348/A349: os pixel shaders na ordem em que usam os valores
+
+- Onde a GPU e o limite (o Reino de Hades, a luta com a Gaia) o desfoque da profundidade de campo custava ~4,5 ms por
+  quadro: 226 registradores (25 leituras de textura, cada uma decodificada de sRGB). O UAM aloca registradores na ordem
+  do GLSL, e a traducao escreve um estagio como o original: todas as leituras e a aritmetica delas primeiro, as somas
+  no fim, entao cada valor vive ate o fim.
+- A344 (`switch/gpulib/shim/gow3_psorder.h`, SinkDeclarations): cada temporario de atribuicao unica do nivel de cima
+  do main() desce ate logo antes do primeiro uso; qualquer outra linha (atribuicao, bloco, desvio) e uma parede que
+  nada atravessa. O desfoque 226 -> 103 registradores; os passes de tela cheia 10-37% mais rapidos.
+- A348 (Gow3PsOrder::ScheduleReads, so em estagios com 12 ou mais leituras, os filtros): as leituras e os valores
+  feitos delas na ordem em que as somas os pegam, 4 leituras em voo; as coordenadas repetidas do filtro em linhas
+  proprias (compartilhadas) e temporarios repetidos com o nome do primeiro. O desfoque 103 -> 29 registradores,
+  2,5 -> 1,2 ms por quadro.
+- Nenhum dos dois e igual bit a bit: o backend do UAM so funde uma multiplicacao na soma seguinte dentro de um bloco,
+  e quais pares viram fma muda (o ultimo bit dessas somas). Imagem igual a olho.
+- A349: as duas por padrao (`sdmc:/switch/gow3/dk_ps_sink`, quando comeca com um numero, escolhe outro modo: 0
+  desligadas, 1 so a A344, 9 o padrao; cada modo fora do padrao com o proprio cache de traducao,
+  `tcache_r2_af<N>.bin`). O `gow3_psorder.h` entrou no hash do tradutor: o cache de traducao e o pacote do [Y]
+  anteriores ficam velhos, e o [Y] precisa ser feito de novo.
+- Console, Reino de Hades parado: cerca de -3,5 ms de GPU por quadro comparando quadros com o mesmo numero de draws;
+  ~33,7-34,2 FPS contra ~31-32 sem as duas. Nas lutas o limite e a thread de GPU, e o FPS nao muda.
+- A350 (opcional, `dk_ps_sink` +16, fora do hash do tradutor): as saidas do VS que o pixel shader do programa nunca le
+  viram globais (menos instrucoes e registradores no PC); no console nao deu ganho medivel, entao fica desligada.
+
+## 2026-12-23 — A346: o laco de luzes le cada luz pelo indice do laco
+
+- O VS rapido das luzes por objeto (A277) passa tambem por Gow3LightCull::SimplifyLoops (`gow3_lightcull.h`), nos 5
+  lacos de luz:
+  - o indice do vec4 da luz direto do indice do laco (E * 3u e data[indice + K / 16]) no lugar da cadeia de deslocamentos
+    de bytes do SPIR-V, que o UAM refazia a cada leitura (11 instrucoes por volta);
+  - o limite proprio do laco, min(contagem, 4096), calculado uma vez antes do laco, no lugar da trava compartilhada
+    `++gow3_loops > 4096` em toda volta. Toda volta anda o indice, entao o laco ainda acaba em 4096 voltas.
+- Codigo final da Maxwell: uma volta com a luz acesa 61 -> 47 instrucoes, uma luz fora de alcance 33 -> 21, sem subir
+  registradores.
+- Console: no Reino de Hades (os lacos chegam a ~24% do quadro) +4,9% de FPS; nas outras cenas o tempo desses draws cai
+  ate 15%, mas o FPS nao muda (la o VS das luzes nao esta no caminho critico). Imagem igual ao VS do jogo.
+- Ligada por padrao; `sdmc:/switch/gow3/dk_luz_enderecos` comecando com '0' desliga. Os VS rapidos dela tem o proprio
+  arquivo de verificacoes, `luzes_verificadas_e.bin` (o `luzes_verificadas.bin` antigo deixa de ser usado).
+
+## 2026-12-23 — A351/A352: o [Y] reaproveita os modulos e o UAM compila em varias threads
+
+- A351 (`tools/aot/aot_main.cpp`): o [Y] le o pacote instalado (`dksh_pack.idx/.bin`) e copia o modulo do mesmo hash
+  em vez de compilar de novo (o hash e o do GLSL, do estagio, da versao do UAM e do escalonador: a chave pela qual o
+  jogo carrega). Depois de uma mudanca que toca so um estagio (como a A349, nos pixel shaders), o [Y] compila so o que
+  mudou. `sdmc:/switch/gow3/precompilar_sem_reuso` compila tudo.
+- A352: o UAM compilava um shader por vez (`g_uam_lock`): o `c11/threads.h` dele e falso (as travas do Mesa nao
+  travavam nada), havia um gl_context estatico, os tipos e funcoes internas do GLSL eram liberados a cada compilacao e o
+  log ia pelo stderr global. Juntas, duas compilacoes derrubavam o jogo em `glsl_type::std140_base_alignment`.
+  Agora (`third_party/uam`): pthread de verdade nas travas, um contexto por compilacao, os tipos e funcoes internas
+  mantidos entre compilacoes (como no proprio Mesa), o log por thread (`source/uam_log.h`), o contador `in_array` do
+  st_glsl_to_tgsi por thread e as 5 funcoes do glsl_types.cpp que liam a entrada da tabela depois de destravar lendo
+  antes. O `g_uam_lock` saiu.
+- No PC: modulos byte a byte iguais aos de antes em serie e em 3 threads (10 rodadas, 360 shaders), ThreadSanitizer
+  sem avisos (304 antes do conserto). No console: um [Y] em modo de verificacao
+  (`sdmc:/switch/gow3/precompilar_verificar`, compila tudo e compara com o pacote instalado) deu 60098 modulos iguais
+  e 0 diferentes. O [Y] ficou ~3x mais rapido na parte do UAM.
+- As threads do [Y] escrevem stdout/stderr no `saida.txt`: o console de texto do libnx nao e thread-safe, e uma
+  mensagem do tradutor numa thread do [Y] junto com a linha de progresso derrubou o [Y] num teste.
+
+## 2026-12-23 — A355: o [Y] verifica as luzes e faz os VS rapidos
+
+- Cada programa com o laco de luzes, na primeira vez que aparecia numa area, esperava a verificacao das luzes por
+  objeto (o programa traduzido de novo, 0,1-1,4 s) e depois o UAM do VS rapido (0,2-2,7 s), na frente dos programas
+  novos de verdade: travadas curtas em areas novas.
+- Agora o [Y] faz, para o VS de cada programa que gera, o que o jogo faria: a verificacao e a aceitacao
+  (Gow3AotLightCheck), o VS rapido pelo mesmo caminho do jogo (MakeFastVs: FastLoops + A346), compila esse VS para o
+  pacote e grava o registro no arquivo de luzes das flags em uso (`luzes_verificadas_e.bin`), no formato do jogo. As
+  flags de luz sao lidas por ReadLightFlags, no renderizador e no [Y]. No fim, as verificacoes que o proprio jogo ja
+  tinha feito e o [Y] nao fez ficam junto; o arquivo anterior fica como `.antigo`.
+- Console: 848 VS de luz verificados no [Y] do jogo inteiro (~1 min a mais); no Reino de Hades "verificacoes do SD:
+  211 usadas, 0 novas", 201 programas com o VS rapido lido do SD, nenhum refeito durante o jogo. Imagem normal.
+- Build publica com A344-A355 (2026-12-23, gerada do repositorio, com o pacote do [Y] ja feito no console): Reino de
+  Hades parado 33,8 FPS (o VS rapido das luzes desligado/ligado ao vivo: 30,5 / 33,7), caverna 56,7, luta de Olimpia
+  com psrapido e progrep desligados/ligados 27,83 / 29,06 FPS (draws 32,0 / 30,6 ms por quadro), 0 falhas de audio.
+  "verificacoes do SD: N usadas, 0 novas" nas tres: nenhuma verificacao de luz feita durante o jogo. Imagem normal,
+  sem crash.

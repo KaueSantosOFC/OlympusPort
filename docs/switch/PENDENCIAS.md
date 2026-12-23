@@ -1,4 +1,4 @@
-# Pendências (19/12/2026)
+# Pendências (23/12/2026)
 
 O que ainda falta ou está errado, do mais visível ao menos. O diário de cada investigação está em
 [PROGRESSO_2026-10-20.md](PROGRESSO_2026-10-20.md).
@@ -31,10 +31,13 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
    (as chamadas sem o rip e com um contador só) +1,4% e A338 (os imports puros mais chamados direto dos registros)
    +1,5%, todos na caverna; o código do jogo ficou 9% menor. Na thread de GPU: A342 (o estágio de pixel mantém as
    ligações quando só ele se repete, "psrapido") +1,4% e A343 (o programa do draw anterior sem a busca e a
-   especialização, "progrep") +2,3%, na luta.
+   especialização, "progrep") +2,3%, na luta. Na GPU, onde ela é o limite (o Reino de Hades): A344/A348 (os pixel
+   shaders na ordem em que usam os valores; o desfoque da profundidade de campo 4,5 → 1,2 ms) cerca de -3,5 ms de GPU
+   por quadro, e A346 (o laço de luzes lendo cada luz pelo índice do laço) +4,9%.
 4. **Shaders sem o cache do [Y]**: cada efeito novo trava um pouco na primeira vez que aparece. Com o cache, o contrato
    de variantes prevê ~99% dos programas; o resto (formato do stream de algumas malhas, modos mistos de passe) ainda
-   compila durante o jogo.
+   compila durante o jogo. Desde a A355 o [Y] também verifica as luzes por objeto e compila os VS rápidos delas, que
+   antes eram feitos na primeira vez que cada programa aparecia numa área.
 5. **Crash na sequência do medo do Kratos** (corrigido em A323, v0.1.5-alpha; falta a confirmação do jogador)
    ([issue #4](https://github.com/KaueSantosOFC/OlympusPort/issues/4)): o tecido dos personagens é simulado num job
    das threads de trabalho que o jogo dispara e só espera mais tarde no quadro. Quando um objeto com tecido era

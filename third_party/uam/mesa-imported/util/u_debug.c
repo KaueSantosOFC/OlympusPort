@@ -126,8 +126,9 @@ debug_print_blob(const char *name, const void *blob, unsigned size)
 static boolean
 debug_get_option_should_print(void)
 {
-   static boolean first = TRUE;
-   static boolean value = FALSE;
+   /* gow3 (A352): per thread (compiles on several threads; a shared flag was a data race) */
+   static __thread boolean first = TRUE;
+   static __thread boolean value = FALSE;
 
    if (!first)
       return value;

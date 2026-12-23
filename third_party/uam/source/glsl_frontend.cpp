@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "uam_log.h"
 
 #include "glsl/ast.h"
 #include "glsl/glsl_parser_extras.h"
@@ -331,17 +332,26 @@ initialize_context(struct gl_context *ctx, gl_api api)
 	ctx->Driver.NewProgram = new_program;
 }
 
-static struct gl_context gl_ctx;
+/* gow3 (A352): a context per compile (DekoCompiler sets it up and frees it), reached through a per-thread pointer:
+ * UAM had one static context, and the game compiled one shader at a time (g_uam_lock); now compiles run on several
+ * threads at once. initialize_context starts from memset, so every compile starts from the same state as before. */
+static thread_local struct gl_context *gl_ctx_ptr = NULL;
+#define gl_ctx (*gl_ctx_ptr)
 
 void glsl_frontend_init()
 {
+	gl_ctx_ptr = (struct gl_context *)malloc(sizeof(struct gl_context));
+	assert(gl_ctx_ptr != NULL);
 	initialize_context(&gl_ctx, API_OPENGL_CORE);
 }
 
 void glsl_frontend_exit()
 {
-	_mesa_glsl_release_types();
-	_mesa_glsl_release_builtin_functions();
+	free(gl_ctx_ptr);
+	gl_ctx_ptr = NULL;
+	/* gow3 (A352): the GLSL types and the built-in functions stay for the next compile, as in Mesa itself (released
+	 * only at exit). Releasing them after every compile (UAM's command line compiles one shader and exits) rebuilt
+	 * every built-in function each time, and with compiles on several threads would free what another one uses. */
 }
 
 // Prototypes for translation functions
@@ -407,9 +417,9 @@ glsl_program glsl_program_create(const char* source, pipeline_stage stage)
 	_mesa_glsl_compile_shader(&gl_ctx, shader, false, false, true);
 	if (shader->CompileStatus != COMPILE_SUCCESS)
 	{
-		fprintf(stderr, "Shader failed to compile.\n");
+		fprintf(uam_log_file(), "Shader failed to compile.\n");
 		if (shader->InfoLog && shader->InfoLog[0])
-			fprintf(stderr, "%s\n", shader->InfoLog);
+			fprintf(uam_log_file(), "%s\n", shader->InfoLog);
 		goto _fail;
 	}
 	_mesa_clear_shader_program_data(&gl_ctx, prg);
@@ -418,9 +428,9 @@ glsl_program glsl_program_create(const char* source, pipeline_stage stage)
 	link_shaders(&gl_ctx, prg);
 	if (prg->data->LinkStatus != LINKING_SUCCESS)
 	{
-		fprintf(stderr, "Shader failed to link.\n");
+		fprintf(uam_log_file(), "Shader failed to link.\n");
 		if (prg->data->InfoLog && prg->data->InfoLog[0])
-			fprintf(stderr, "%s\n", prg->data->InfoLog);
+			fprintf(uam_log_file(), "%s\n", prg->data->InfoLog);
 		goto _fail;
 	}
 	else
@@ -441,18 +451,18 @@ glsl_program glsl_program_create(const char* source, pipeline_stage stage)
 		// Do the TGSI conversion
 		if (!st_link_shader(&gl_ctx, prg))
 		{
-			fprintf(stderr, "st_link_shader failed\n");
+			fprintf(uam_log_file(), "st_link_shader failed\n");
 			goto _fail;
 		}
 
 		// Force OriginUpperLeft
 		if (linked_shader->Program->OriginUpperLeft)
-			fprintf(stderr, "warning: origin_upper_left has no effect\n");
+			fprintf(uam_log_file(), "warning: origin_upper_left has no effect\n");
 		linked_shader->Program->OriginUpperLeft = GL_TRUE;
 
 		// Check for PixelCenterInteger (unsupported)
 		if (linked_shader->Program->PixelCenterInteger == GL_TRUE) {
-			fprintf(stderr, "error: pixel_center_integer is not supported\n");
+			fprintf(uam_log_file(), "error: pixel_center_integer is not supported\n");
 			goto _fail;
 		}
 
@@ -480,13 +490,13 @@ glsl_program glsl_program_create(const char* source, pipeline_stage stage)
 				rc = tgsi_translate_compute(&gl_ctx, linked_shader->Program);
 				break;
 			default:
-				fprintf(stderr, "Unsupported stage\n");
+				fprintf(uam_log_file(), "Unsupported stage\n");
 				goto _fail;
 		}
 
 		if (!rc)
 		{
-			fprintf(stderr, "Translation failed\n");
+			fprintf(uam_log_file(), "Translation failed\n");
 			goto _fail;
 		}
 
@@ -505,7 +515,7 @@ glsl_program glsl_program_create(const char* source, pipeline_stage stage)
 			if (location != last_location)
 			{
 				last_location = location;
-				fprintf(stderr, "error: uniform '%s' in driver constbuf (c[0x1][0x%03x]) not supported\n",
+				fprintf(uam_log_file(), "error: uniform '%s' in driver constbuf (c[0x1][0x%03x]) not supported\n",
 					p->Name,
 					// "(type=%d dim=%ux%u size=%u)"
 					//storage->type->base_type,

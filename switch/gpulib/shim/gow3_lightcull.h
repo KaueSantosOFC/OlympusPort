@@ -627,4 +627,132 @@ inline std::string FastLoops(const std::string& g, std::string* why = nullptr) {
     return out;
 }
 
+/* A346 (on by default; sdmc:/switch/gow3/dk_luz_enderecos = 0 turns it off): the 5 light loops of FastLoops' VS with
+ * less bookkeeping a pass. UAM's code for a lit pass was 61 instructions (2026-12-19, a debug build of the host UAM
+ * printing the code after register allocation), 18 of them not the light's own math:
+ *   - the light record's vec4 index: SPIR-V's byte offsets (A = E * 48u; B = A >> 2u; C = (A + K) >> 2u; data[B >> 2u],
+ *     data[C >> 2u], data[((A + K) >> 2u) >> 2u]) became shr/shr/shl chains for every vec4 read (11 instructions).
+ *     Here A_li = E * 3u once and data[A_li + K / 16]: the same index for any K (48 E is a multiple of 16).
+ *   - the shared guard ++gow3_loops > 4096 (an add, a compare and a predicated break with its 4 moves, every pass).
+ *     Here the loop's own bound, min(count, 4096), once before the loop: every pass still moves the index on by at least
+ *     one, so a loop still ends within 4096 passes; the light count the game writes is far below that.
+ * The same lit pass: 47 instructions; a light out of reach: 21 instead of 33. The empty string when a loop is not in
+ * the expected shape (the caller keeps the VS it had). */
+inline std::string SimplifyLoops(const std::string& g, std::string* why = nullptr, unsigned* indices = nullptr) {
+    auto fail = [&](const std::string& w) {
+        if (why) *why = w;
+        return std::string();
+    };
+    auto trim = [](const std::string& s) {
+        const size_t a = s.find_first_not_of(" \t"), b = s.find_last_not_of(" \t\r");
+        return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+    };
+    auto ident = [](const std::string& s) {
+        if (s.empty() || s[0] != '_') return false;
+        for (char c : s)
+            if (!IdChar(c)) return false;
+        return true;
+    };
+    auto replace_all = [](std::string& s, const std::string& from, const std::string& to) {
+        size_t n = 0;
+        for (size_t p = s.find(from); p != std::string::npos; p = s.find(from, p + to.size())) {
+            s.replace(p, from.size(), to);
+            n++;
+        }
+        return n;
+    };
+    std::string out = g;
+    int done = 0;
+    unsigned swapped = 0;
+    std::vector<size_t> starts;
+    for (size_t f = out.find("for (;;)"); f != std::string::npos; f = out.find("for (;;)", f + 8)) starts.push_back(f);
+    for (size_t li = starts.size(); li-- > 0;) {
+        const size_t f = starts[li];
+        const size_t open = out.find('{', f);
+        const size_t close = open == std::string::npos ? std::string::npos : MatchBrace(out, open);
+        if (close == std::string::npos) return fail("chaves");
+        std::vector<std::string> L;
+        for (size_t p = f; p <= close;) {
+            size_t e = out.find('\n', p);
+            if (e == std::string::npos || e > close) e = close + 1;
+            L.push_back(out.substr(p, e - p));
+            p = e + 1;
+        }
+        if (L.size() < 12 || trim(L[1]) != "{" || trim(L[2]) != "if (++gow3_loops > 4096) break;") continue;
+        const std::string t3 = trim(L[3]), g0 = "if (int(";
+        const size_t le = t3.find(") <= int(");
+        if (t3.rfind(g0, 0) != 0 || le == std::string::npos) continue;
+        const std::string cnt = t3.substr(g0.size(), le - g0.size());
+        if (cnt.find(".data[9].x") == std::string::npos && cnt.find(".data[10].x") == std::string::npos &&
+            cnt.find(".data[11].x") == std::string::npos) continue; /* not a light loop */
+        if (cnt.find('(') != std::string::npos || cnt.find(')') != std::string::npos) return fail("contagem: " + cnt);
+        const std::string bound = "_gow3_n" + std::to_string(li);
+        /* the byte offsets (A = E * 48u), their dword indices (B = A >> 2u, C = (A + K) >> 2u) */
+        struct Dw { std::string li; unsigned k; };
+        std::unordered_map<std::string, Dw> dw;
+        std::vector<std::pair<std::string, std::string>> offs; /* A, A_li */
+        for (size_t k = 4; k < L.size(); k++) {
+            const std::string t = trim(L[k]);
+            if (t.rfind("uint ", 0) != 0 || t.back() != ';') continue;
+            const size_t eq = t.find(" = ");
+            if (eq == std::string::npos) continue;
+            const std::string name = t.substr(5, eq - 5), rhs = t.substr(eq + 3, t.size() - eq - 4);
+            if (!ident(name)) continue;
+            const std::string m48 = " * 48u";
+            if (rhs.size() > m48.size() && rhs.compare(rhs.size() - m48.size(), m48.size(), m48) == 0 &&
+                rhs.find(';') == std::string::npos) {
+                const std::string li_name = name + "_li";
+                if (out.find(li_name) != std::string::npos) return fail("nome " + li_name);
+                L[k] += " uint " + li_name + " = " + rhs.substr(0, rhs.size() - m48.size()) + " * 3u;";
+                offs.push_back({name, li_name});
+                continue;
+            }
+            for (const auto& a : offs) {
+                if (rhs == a.first + " >> 2u") dw[name] = {a.second, 0};
+                const std::string pre = "(" + a.first + " + ", post = "u) >> 2u";
+                if (rhs.rfind(pre, 0) == 0 && rhs.size() > pre.size() + post.size() &&
+                    rhs.compare(rhs.size() - post.size(), post.size(), post) == 0) {
+                    const std::string num = rhs.substr(pre.size(), rhs.size() - pre.size() - post.size());
+                    if (!num.empty() && num.size() < 6 && num.find_first_not_of("0123456789") == std::string::npos)
+                        dw[name] = {a.second, unsigned(std::stoul(num))};
+                }
+            }
+        }
+        auto index = [](const std::string& li_name, unsigned k) {
+            return k / 16 ? "(" + li_name + " + " + std::to_string(k / 16) + "u)" : li_name;
+        };
+        std::string lp;
+        for (size_t k = 0; k < L.size(); k++) {
+            if (k == 2) continue; /* the shared guard */
+            lp += L[k];
+            if (k + 1 < L.size()) lp += "\n";
+        }
+        if (!replace_all(lp, "int(" + cnt + ")", bound)) return fail("contagem no laco");
+        for (const auto& kv : dw) {
+            const std::string r = index(kv.second.li, kv.second.k);
+            swapped += unsigned(replace_all(lp, "(uint(" + kv.first + ") >> 2u)", r));
+            swapped += unsigned(replace_all(lp, "[uint(" + kv.first + ") >> 2u]", "[" + r + "]"));
+        }
+        for (const auto& a : offs) {
+            const std::string pre = "uint((" + a.first + " + ", post = "u) >> 2u) >> 2u";
+            for (size_t p = lp.find(pre); p != std::string::npos; p = lp.find(pre, p + 1)) {
+                const size_t ns = p + pre.size(), ne = lp.find_first_not_of("0123456789", ns);
+                if (ne == ns || ne == std::string::npos || ne - ns > 5 || lp.compare(ne, post.size(), post) != 0) continue;
+                const std::string r = index(a.second, unsigned(std::stoul(lp.substr(ns, ne - ns))));
+                lp.replace(p, ne + post.size() - p, r);
+                swapped++;
+            }
+        }
+        const size_t ls = out.rfind('\n', f) + 1;
+        const std::string ind = out.substr(ls, f - ls);
+        if (ind.find_first_not_of(' ') != std::string::npos) return fail("recuo do laco");
+        out.replace(f, close + 1 - f, lp);
+        out.insert(ls, ind + "int " + bound + " = min(int(" + cnt + "), 4096);\n");
+        done++;
+    }
+    if (done != 5) return fail("lacos: " + std::to_string(done));
+    if (indices) *indices = swapped;
+    return out;
+}
+
 } // namespace Gow3LightCull

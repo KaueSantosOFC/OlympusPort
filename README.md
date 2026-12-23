@@ -139,9 +139,11 @@ The start screen waits 30 seconds before it starts the game. **[A]** plays at on
 ### Shaders
 
 On the first start, **[Y]** on the start screen pre-compiles the whole game's shader cache on the console (about
-45 minutes). It uses the recipes of [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked)
+an hour). It uses the recipes of [GOW3rehooked](https://github.com/cuesta4/GOW3rehooked)
 (`recipes-hash2-aes.bin`, GPL v2 or later): download the file from there and choose it in the window (or
 `--receitas <file>`), or copy it to `sdmc:/switch/gow3/`. Without the cache, shaders compile while you play.
+When an update changes the shader translator (the release notes say so), run [Y] again: it reuses the modules that
+did not change, so it takes less time.
 
 **Do not share the package:** it is made from your copy of the game.
 

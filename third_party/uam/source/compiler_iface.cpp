@@ -1,4 +1,5 @@
 #include "compiler_iface.h"
+#include "uam_log.h"
 
 namespace
 {
@@ -310,14 +311,14 @@ bool DekoCompiler::CompileGlsl(const char* glsl)
 	int ret = nv50_ir_generate_code(&m_info);
 	if (ret < 0)
 	{
-		fprintf(stderr, "Error compiling program: %d\n", ret);
+		fprintf(uam_log_file(), "Error compiling program: %d\n", ret);
 		return false;
 	}
 
 	if (m_info.io.fp64_rcprsq)
-		fprintf(stderr, "warning: program uses 64-bit floating point reciprocal/square root, for which only a rough approximation with 20 bits of mantissa is supported by hardware\n");
+		fprintf(uam_log_file(), "warning: program uses 64-bit floating point reciprocal/square root, for which only a rough approximation with 20 bits of mantissa is supported by hardware\n");
 	if (m_info.io.int_divmod)
-		fprintf(stderr, "warning: program uses non-constant integer division/modulo, which is unsupported by hardware; floating point emulation with resulting loss of precision has been applied\n");
+		fprintf(uam_log_file(), "warning: program uses non-constant integer division/modulo, which is unsupported by hardware; floating point emulation with resulting loss of precision has been applied\n");
 
 	m_data = glsl_program_get_constant_buffer(m_glsl, m_dataSize);
 	RetrieveAndPadCode();
