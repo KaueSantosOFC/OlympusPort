@@ -5743,3 +5743,24 @@ sessao compara.
   z: N" no log (~1 por quadro nessa area). Nao muda o hash do tradutor nem o codigo do jogo.
 - Console, save do jogador: brilho medio do chao na vista do spawn 45,8 (correcao) contra 189,6 (sem); no patio da
   besta 27,7 contra 189,5. O alvo de reflexo agora tem a cena refletida (paredes, pilares, Kratos). FPS igual.
+
+## 2026-12-23 — A356: o estado padrao da GPU (issue #9, tela branca depois dos Tres Juizes)
+
+- Relato (issue #9): depois de quebrar a corrente nos Tres Juizes, a cutscene fica branca e so o audio toca. Os logs
+  do jogador mostram que o video e o PAND911.BSF (o que vem logo depois da corrente). O primeiro draw do video (o
+  programa que converte YUV em RGB) desenha num alvo novo com a mistura aditiva (SRC_ALPHA + ONE) que os ultimos
+  draws do quadro anterior deixaram ligada: cada quadro do video somava ao anterior e a imagem ia ao branco em ~0,5 s
+  (o primeiro quadro do video do jogador sai certo).
+- Causa: sceGnmDrawInitDefaultHardwareState200, que o jogo chama no comeco de cada command buffer, so escrevia um NOP
+  de 0x100 dwords. A biblioteca do PS4 escreve CONTEXT_CONTROL, CLEAR_STATE, ACQUIRE_MEM e a sequencia de
+  inicializacao 2.00, que poem o estado de contexto no padrao (mistura desligada). Os outros videos herdavam uma
+  mistura que nao estraga a imagem (desligada ou alfa normal) e por isso tocavam certo.
+- Correcao (hle_gnm.c): a funcao escreve essas sequencias (do shadPS4: core/libraries/gnmdriver/gnmdriver.cpp e
+  gnmdriver_init.h, GPL-2.0-or-later) e completa o bloco de 0x100 dwords com o NOP. O PM4 CLEAR_STATE agora poe os
+  valores padrao dos registradores de contexto (video_core/amdgpu/regs.cpp do shadPS4, valores do fpPS4) em vez de
+  so zerar. live_cmd "estadopadrao 0|1" (padrao 1; 0 volta ao NOP, para comparar) e a linha "[GNM] A356: estado
+  padrao da GPU no comando N" no log.
+- Console, com o save dos Tres Juizes do jogador: a cutscene toca normal; o primeiro draw do video sai com a mistura
+  desligada ("blend 0" no trace do video), e os videos de abertura e da Pandora com Atena tambem. A funcao e chamada
+  uma vez por command buffer (4096 chamadas para 3861 envios no mesmo trecho). No save do Reino de Hades a GPU fica
+  em 29,5-30,0 ms por quadro, igual a antes. Nao muda o hash do tradutor nem o codigo do jogo.

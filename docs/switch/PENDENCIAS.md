@@ -100,6 +100,11 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
   a limpeza de cor e profundidade feita por um draw (DEPTH_CLEAR_ENABLE) gravava o z do próprio draw por cima da
   limpeza, os reflexos do chão molhado falhavam todos e o shader do chão caía no mapa de cubo, branco. O draw de limpeza
   não grava mais o próprio z (A353).
+- Tela branca na cutscene depois de quebrar a corrente nos Três Juízes
+  ([issue #9](https://github.com/KaueSantosOFC/OlympusPort/issues/9)): o vídeo herdava a mistura aditiva dos últimos
+  draws do quadro anterior e cada quadro somava ao anterior, porque a função que o jogo chama para pôr a GPU no estado
+  padrão (sceGnmDrawInitDefaultHardwareState200) não escrevia nada. Ela agora escreve a mesma sequência da biblioteca
+  do PS4 (A356).
 
 ## Resolvido desde a lista de 03/12
 

@@ -453,6 +453,35 @@ void gnm_last_wait(uint64_t *addr, uint32_t *ref, uint32_t *val, uint64_t *relea
     *addr = s_wait_addr, *ref = s_wait_ref, *val = s_wait_val, *release_ns = s_wait_release_ns;
 }
 
+/* A356: CLEAR_STATE puts the context registers back to their reset values (shadPS4 video_core/amdgpu/regs.cpp
+ * SetDefaults, values from fpPS4; only the context registers here: the SH and uconfig ones are not context state) */
+static void clear_context_state(void) {
+    static const uint32_t defaults_80[] = {
+        0x00000000u, 0x80000000u, 0x40004000u, 0xdeadbeefu, 0x00000000u, 0x40004000u, 0x00000000u,
+        0x40004000u, 0x00000000u, 0x40004000u, 0x00000000u, 0x40004000u, 0xaa99aaaau, 0x00000000u,
+        0xdeadbeefu, 0xdeadbeefu, 0x80000000u, 0x40004000u, 0x00000000u, 0x00000000u, 0x80000000u,
+        0x40004000u, 0x80000000u, 0x40004000u, 0x80000000u, 0x40004000u, 0x80000000u, 0x40004000u,
+        0x80000000u, 0x40004000u, 0x80000000u, 0x40004000u, 0x80000000u, 0x40004000u, 0x80000000u,
+        0x40004000u, 0x80000000u, 0x40004000u, 0x80000000u, 0x40004000u, 0x80000000u, 0x40004000u,
+        0x80000000u, 0x40004000u, 0x80000000u, 0x40004000u, 0x80000000u, 0x40004000u, 0x80000000u,
+        0x40004000u, 0x80000000u, 0x40004000u, 0x00000000u, 0x3f800000u, 0x00000000u, 0x3f800000u,
+        0x00000000u, 0x3f800000u, 0x00000000u, 0x3f800000u, 0x00000000u, 0x3f800000u, 0x00000000u,
+        0x3f800000u, 0x00000000u, 0x3f800000u, 0x00000000u, 0x3f800000u, 0x00000000u, 0x3f800000u,
+        0x00000000u, 0x3f800000u, 0x00000000u, 0x3f800000u, 0x00000000u, 0x3f800000u, 0x00000000u,
+        0x3f800000u, 0x00000000u, 0x3f800000u, 0x00000000u, 0x3f800000u, 0x00000000u, 0x3f800000u,
+        0x2a00161au,
+    };
+    static const uint32_t single[][2] = {
+        {0x000d, 0x40004000u}, {0x01b6, 0x00000002u}, {0x0204, 0x00090000u}, {0x0205, 0x00000004u},
+        {0x0295, 0x00000100u}, {0x0296, 0x00000080u}, {0x0297, 0x00000002u}, {0x02aa, 0x00001000u},
+        {0x02f7, 0x00001000u}, {0x02f9, 0x00000005u}, {0x02fa, 0x3f800000u}, {0x02fb, 0x3f800000u},
+        {0x02fc, 0x3f800000u}, {0x02fd, 0x3f800000u}, {0x0316, 0x0000000eu}, {0x0317, 0x00000010u},
+    };
+    memset(s_ctx_regs, 0, 0x400 * 4);
+    memcpy(s_ctx_regs + 0x80, defaults_80, sizeof(defaults_80));
+    for (size_t i = 0; i < sizeof(single) / sizeof(single[0]); i++) s_ctx_regs[single[i][0]] = single[i][1];
+}
+
 static void process_pm4(const uint32_t *cmd, uint32_t num_dw, int depth) {
     const uint32_t *end = cmd + num_dw;
     while (cmd < end) {
@@ -469,7 +498,7 @@ static void process_pm4(const uint32_t *cmd, uint32_t num_dw, int depth) {
         case PM4_SET_CONTEXT_REG: set_regs(CTX_BASE, p, count + 1); break;
         case PM4_SET_SH_REG: set_regs(SH_BASE, p, count + 1); break;
         case PM4_SET_UCONFIG_REG: set_regs(UCONFIG_BASE, p, count + 1); break;
-        case PM4_CLEAR_STATE: memset(s_ctx_regs, 0, 0x400 * 4); break;
+        case PM4_CLEAR_STATE: clear_context_state(); break;
         case PM4_INDEX_TYPE: s_index_type = p[0] & 3; break;
         case PM4_INDEX_BASE: s_index_base = p[0] | ((uint64_t)(p[1] & 0xffff) << 32); break;
         case PM4_INDEX_BUFFER_SIZE: s_index_size = p[0]; break;
@@ -665,10 +694,76 @@ static uint32_t *trailing_nop(uint32_t *cmd, uint32_t data_block_size) {
     return cmd + data_block_size + 1;
 }
 
+/* A356 (issue #9): sceGnmDrawInitDefaultHardwareState200 writes what the PS4 library writes (sequences from shadPS4,
+ * core/libraries/gnmdriver/gnmdriver.cpp and gnmdriver_init.h, GPL-2.0-or-later): CONTEXT_CONTROL, CLEAR_STATE and
+ * ACQUIRE_MEM, then the 2.00 init sequence, then a NOP up to 0x100 dwords. It used to be only the NOP, so a command
+ * buffer that starts from the default state (the cutscene video after the Three Judges, PAND911.BSF) kept the blend
+ * of the previous frame's last draws: additive (SRC_ALPHA + ONE), so each video frame was added to the last one and
+ * the picture went white in a few frames. live_cmd "estadopadrao 0|1" (0 = the old NOP, for comparison). */
+static const uint32_t k_clear_state_seq[] = {
+    0xc0012800u, 0x80000000u, 0x80000000u, 0xc0001200u, 0u, 0xc0055800u,
+    0x2ec47fc0u, 0xffffffffu, 0u,          0u,          0u, 10u,
+};
+static const uint32_t k_init_seq200[] = {
+    0xc0017600u, 0x216u, 0xffffffffu,
+    0xc0017600u, 0x217u, 0xffffffffu,
+    0xc0017600u, 0x215u, 0u,
+    0xc0016900u, 0x2f9u, 0x2du,
+    0xc0016900u, 0x282u, 8u,
+    0xc0016900u, 0x280u, 0x80008u,
+    0xc0016900u, 0x281u, 0xffff0000u,
+    0xc0016900u, 0x204u, 0u,
+    0xc0016900u, 0x206u, 0x43fu,
+    0xc0016900u, 0x83u,  0xffffu,
+    0xc0016900u, 0x317u, 0x10u,
+    0xc0016900u, 0x2fau, 0x3f800000u,
+    0xc0016900u, 0x2fcu, 0x3f800000u,
+    0xc0016900u, 0x2fbu, 0x3f800000u,
+    0xc0016900u, 0x2fdu, 0x3f800000u,
+    0xc0016900u, 0x202u, 0xcc0010u,
+    0xc0016900u, 0x30eu, 0xffffffffu,
+    0xc0016900u, 0x30fu, 0xffffffffu,
+    0xc0002f00u, 1u,
+    0xc0017600u, 7u,     0x1701ffu,
+    0xc0017600u, 0x46u,  0x1701fdu,
+    0xc0017600u, 0x87u,  0x1701ffu,
+    0xc0017600u, 0xc7u,  0x1701fdu,
+    0xc0017600u, 0x107u, 0x17u,
+    0xc0017600u, 0x147u, 0x1701fdu,
+    0xc0017600u, 0x47u,  0x1cu,
+    0xc0016900u, 0x1b1u, 2u,
+    0xc0016900u, 0x101u, 0u,
+    0xc0016900u, 0x100u, 0xffffffffu,
+    0xc0016900u, 0x103u, 0u,
+    0xc0016900u, 0x284u, 0u,
+    0xc0016900u, 0x290u, 0u,
+    0xc0016900u, 0x2aeu, 0u,
+    0xc0016900u, 0x292u, 0u,
+    0xc0016900u, 0x293u, 0x6020000u,
+    0xc0016900u, 0x2f8u, 0u,
+    0xc0016900u, 0x2deu, 0x1e9u,
+    0xc0036900u, 0x295u, 0x100u, 0x100u, 4u,
+    0xc0017900u, 0x200u, 0xe0000000u,
+};
+_Static_assert(sizeof(k_clear_state_seq) / 4 + sizeof(k_init_seq200) / 4 < 0x100, "A356: init block");
+int g_gnm_hw_init = 1;
+static uint32_t s_hw_init_calls;
+
 uint32_t gnm_init_default_hw_state(uint32_t *cmd, uint32_t size) {
     if (!cmd || size < 0x100) return 0;
-    /* Renderer state is not consumed yet: one NOP covering the whole reserved block */
-    trailing_nop(cmd, 0x100 - 1);
+    uint32_t *const end = cmd + 0x100;
+    if (g_gnm_hw_init) {
+        memcpy(cmd, k_clear_state_seq, sizeof(k_clear_state_seq));
+        cmd += sizeof(k_clear_state_seq) / 4;
+        memcpy(cmd, k_init_seq200, sizeof(k_init_seq200));
+        cmd += sizeof(k_init_seq200) / 4;
+    }
+    trailing_nop(cmd, (uint32_t)(end - cmd) - 1);
+    const uint32_t n = ++s_hw_init_calls;
+    if (g_gow3_log_file && (n <= 4 || (n & (n - 1)) == 0)) {
+        fprintf(g_gow3_log_file, "[GNM] A356: estado padrao da GPU no comando %u (%s)\n", n,
+                g_gnm_hw_init ? "CLEAR_STATE + sequencia 2.00" : "so NOP, estadopadrao 0");
+    }
     return 0x100;
 }
 

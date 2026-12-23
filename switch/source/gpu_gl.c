@@ -874,6 +874,8 @@ void gpu_remote_command(const char *line) {
         if (s_dk) gow3_dk_set_occl_key(-1, v);
     } else if (sscanf(line, "occl %d", &v) == 1) {
         if (s_dk) gow3_dk_set_occlusion(v);
+    } else if (sscanf(line, "estadopadrao %d", &v) == 1) {
+        g_gnm_hw_init = v != 0; /* A356: issue #9 */
     } else if (sscanf(line, "topcut %f", &f) == 1) {
         int mode = 0;
         sscanf(line, "topcut %*f %d", &mode);

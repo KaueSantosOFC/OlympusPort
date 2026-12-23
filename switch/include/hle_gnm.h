@@ -29,6 +29,8 @@ void gnm_flip(int64_t flip_arg);
 int gnm_wait_equeue(int32_t eq, void *out_events, int num, int32_t *out_count, uint32_t *timeout_us);
 
 uint32_t gnm_init_default_hw_state(uint32_t *cmd, uint32_t size);
+/* A356: 1 = the PS4 default-state sequence (CLEAR_STATE + init), 0 = only the NOP (live_cmd "estadopadrao 0|1") */
+extern int g_gnm_hw_init;
 int gnm_set_ps_shader(uint32_t *cmd, uint32_t size, const uint32_t *regs);
 int gnm_set_vs_shader(uint32_t *cmd, uint32_t size, const uint32_t *regs, uint32_t modifier);
 int gnm_set_cs_shader(uint32_t *cmd, uint32_t size, const uint32_t *regs);
