@@ -18,6 +18,9 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
    loop e do final da área fechando juntos (POS05003L com POS05004E; POS40001L com POS40002E) deve ser o mesmo.
    O "SCREAM Error: cause 11" dos logs antigos não é a causa: vem de um som do próprio jogo feito para tocar só às
    vezes (um sorteio), igual no PS4.
+   Outro caminho para o mesmo sintoma, achado pelo GOW3rehooked (0f352fd, as issues #154 e #161 deles): uma troca
+   de música feita enquanto o emissor está inativo, ou um emissor destruído, deixava a voz antiga sem ninguém para
+   pará-la; `switch/source/som_emissor.c` para essas vozes com a função do próprio jogo (A359).
 3. **Desempenho em cenas pesadas**: a maior parte do jogo segura 30 FPS; lutas na cidade de Olímpia ficam em 26–28 e
    cenas com muitos efeitos (a vista de Hades) caem para uns 20. Nas lutas o limite é a CPU da thread de GPU (gravar
    cada draw custa ~13–16 µs; medido com o `gpuperfil`), não a GPU. O próximo passo grande é dividir a gravação dos

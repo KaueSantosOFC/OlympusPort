@@ -5805,3 +5805,20 @@ sessao compara.
   traduzido de novo com o modulo refeito sob o hash novo ("[deko3d] A358: modulo ... feito de novo" no log). O hash
   do tradutor nao muda.
 - Console (save do Reino de Hades): 4 modulos antigos refeitos, GPU igual (29,8-30,2 ms/quadro), imagem normal.
+
+## 2026-12-23 — A359: as vozes de musica que o emissor deixava tocando
+- Do GOW3rehooked (0f352fd, as issues #154 e #161 deles: duas musicas ao mesmo tempo, a velha sob a nova, na Tumba de
+  Ares e em outros lugares). Um emissor de som guarda as entradas numa lista circular em +0x98: o handle da voz em
+  +0x10 e a definicao do som em +0x18 (zerada = parada pedida); o bit 0 do byte +0x3d da definicao marca um som que
+  repete (musica, loops).
+- A troca de musica do script (f_0x1028a0) zera a entrada antiga; a proxima atualizacao do emissor (f_0x1d8230, o job
+  de som) para a voz. Mas essa atualizacao retorna logo enquanto a parte dona do emissor esta inativa (f_0x17a4e0):
+  uma troca feita nessa janela deixava a musica velha tocando junto com a nova. E destruir um emissor (f_0x1dbff0 por
+  f_0x1d7620) libera as entradas sem parar as vozes: uma voz que repete fica sem dono para para-la.
+- switch/source/som_emissor.c, dois ganchos em scripts/game_hooks.py: na entrada de f_0x1d8230, com a parte inativa,
+  as vozes com parada pedida sao paradas (modo 0, como a atualizacao faria); na entrada de f_0x1dbff0, as pedidas e
+  as que repetem (modo 1); os sons de uma vez tocam ate o fim, como antes. A parada e a do jogo (f_0x245dc0), na mesma
+  thread e no mesmo ponto; os registradores do contexto sao salvos e restaurados em volta. live_cmd "emissor 0|1";
+  as primeiras paradas de cada tipo vao para o log ("[SOM] A359"). E o outro caminho do sintoma da A322
+  (som_contador.c, a leitura do contador de instancias).
+- Console (save da Cidade de Olimpia ate a luta do Helios): sem erro, nenhuma voz parada nesse trecho (o caso e raro).

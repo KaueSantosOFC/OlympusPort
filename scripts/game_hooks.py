@@ -33,6 +33,8 @@ DECL_MARCA = ("typedef struct { uint64_t done, rax; } gow3_ret2; extern volatile
 DECL_ANIM = "struct X64Ctx; void gow3_anim_espera(struct X64Ctx *ctx, int onde); /* anim_espera.c */"
 
 DECL_CONTADOR = "uint8_t gow3_contador(uint64_t ctx); void gow3_contador_zera(uint64_t ctx); void gow3_contador_fim(uint64_t ctx); /* som_contador.c */"
+DECL_EMISSOR = ("struct X64Ctx; void gow3_emissor_atualiza(struct X64Ctx *ctx, uint64_t emitter, uint64_t rsp); "
+                "void gow3_emissor_destroi(struct X64Ctx *ctx, uint64_t emitter, uint64_t rsp); /* som_emissor.c */")
 
 HOOKS = [
     {
@@ -407,6 +409,28 @@ HOOKS = [
                "    gow3_anim_espera(ctx, 3);\n"
                "    ctx->rdi = (uint64_t)(*(uint64_t*)(X64_ADDR(ctx->rdi + 0x90ULL, 0x148c90)));",
         "decl": DECL_ANIM,
+    },
+    {
+        # A359 (GOW3rehooked 0f352fd, its #154/#161): music the old track left playing under the new one. The emitter's
+        # update returns at once while its owner part is inactive, so a voice whose stop the script already asked for
+        # (a music change) is never stopped; destroying an emitter frees its entries without stopping their voices.
+        # switch/source/som_emissor.c stops them at both entries, with the game's own stop (f_0x245dc0).
+        "name": "emissor de som: vozes paradas com a parte do dono inativa (0x1d8230)",
+        "label": "L_0x1d8230:",
+        "old": "L_0x1d8230:\n    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "new": "L_0x1d8230:\n    /* gow3 hook (scripts/game_hooks.py): voices asked to stop, stopped while the part is inactive (som_emissor.c) */\n"
+               "    gow3_emissor_atualiza(ctx, R_rdi, R_rsp);\n"
+               "    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "decl": DECL_EMISSOR,
+    },
+    {
+        "name": "emissor de som: vozes em loop paradas antes de destruir o emissor (0x1dbff0)",
+        "label": "L_0x1dbff0:",
+        "old": "L_0x1dbff0:\n    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "new": "L_0x1dbff0:\n    /* gow3 hook (scripts/game_hooks.py): its repeating voices stopped before the emitter goes (som_emissor.c) */\n"
+               "    gow3_emissor_destroi(ctx, R_rsi, R_rsp);\n"
+               "    { uint64_t v = R_rbp; R_rsp -= 8; *(uint64_t*)R_rsp = v; }",
+        "decl": DECL_EMISSOR,
     },
 ]
 
