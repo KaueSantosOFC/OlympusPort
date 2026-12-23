@@ -109,6 +109,14 @@ float g_equal_bias = 16.f;
  * left no hole with every EQUAL draw white (still and walking), 16 and below no box */
 float g_equal_slope = 0.004f;
 uint64_t g_equal_bias_draws = 0;
+/* A353 (issue #7, the white floor): a draw with DB_RENDER_CONTROL.DEPTH_CLEAR_ENABLE writes the clear value
+ * (DB_DEPTH_CLEAR) to the depth it covers, not its own z. ApplyClears clears the depth to that value; the draw
+ * itself then must not write its z over it (the clear rects' VS writes z = 0: the half-resolution reflection
+ * pass, cleared colour + depth in one draw, kept depth 0.5 and every reflected draw failed its LEQUAL: the
+ * reflection stayed the clear colour, the floor's shader took it for "nothing reflected" and used its cube map
+ * x 147.7, white). Live: "zlimpa 0|1" */
+bool g_clear_draw_keeps_depth = true;
+uint64_t g_clear_draw_depth_draws = 0;
 bool g_no_loop_guard = false;     /* sdmc:/switch/gow3/no_loop_guard (debug) */
 bool g_disk_cache = true;         /* sdmc:/switch/gow3/no_shader_cache: no DKSH cache */
 /* sdmc:/switch/gow3/dk_debug: every draw submitted and waited for, so the first one that puts the
@@ -4537,6 +4545,10 @@ void ApplyState(const Regs& regs, const bool color[4], bool depth_bound, bool fl
         const u32 func = equal_pass ? 3u : u32(dc.depth_func);
         ds.depthTestEnable = true;
         ds.depthWriteEnable = dc.depth_write_enable;
+        if (dc.depth_write_enable && regs.depth_render_control.depth_clear_enable && g_clear_draw_keeps_depth) {
+            ds.depthWriteEnable = false; /* the clear value stays (ApplyClears) */
+            g_clear_draw_depth_draws++;
+        }
         ds.depthCompareOp = DkCompareOp(1 + func);
     } else {
         ds.depthTestEnable = false;
@@ -9860,6 +9872,7 @@ extern "C" void gow3_dk_set_vcache(const char* what, int value) {
     else if (!std::strcmp(what, "eqlights")) g_eq_lights_off = value != 0;
     else if (!std::strcmp(what, "eqbias") && value >= -4096 && value <= 4096) g_equal_bias = float(value); /* A281 */
     else if (!std::strcmp(what, "eqslope") && value >= 0 && value <= 16000) g_equal_slope = float(value) / 1000.f;
+    else if (!std::strcmp(what, "zlimpa")) g_clear_draw_keeps_depth = value != 0; /* A353 */
     else if (!std::strcmp(what, "occldump")) g_occl_dump_req.store(value);
     else if (!std::strcmp(what, "occlcheck")) g_occl_check = value != 0;
     else if (!std::strcmp(what, "occllearn")) g_occl_learn = value != 0;
@@ -10287,6 +10300,9 @@ extern "C" int gow3_dk_present(uint64_t address, uint32_t width, uint32_t height
             for (int i = 0; i < 3; i++) g_pool_tex_checks[i] = g_pool_tex_changes[i] = g_pool_range_checks[i] = g_pool_range_changes[i] = 0;
             std::snprintf(up, sizeof(up), "[deko3d] draws EQUAL sobre a pre-passada com bias de profundidade %.1f, inclinacao %.3f: %llu (total)",
                           g_equal_bias, g_equal_slope, (unsigned long long)g_equal_bias_draws);
+            Log(up);
+            std::snprintf(up, sizeof(up), "[deko3d] draws de limpeza (DEPTH_CLEAR_ENABLE) sem escrever o proprio z: %llu (total, zlimpa %d)",
+                          (unsigned long long)g_clear_draw_depth_draws, int(g_clear_draw_keeps_depth));
             Log(up);
             g_waiting_draws = 0;
             g_upload_peak = 0;

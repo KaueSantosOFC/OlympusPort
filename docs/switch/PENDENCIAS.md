@@ -96,6 +96,10 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
   que diz qual arquivo copiar de novo (A333).
 - Opção de vibração no menu do port (+ e − juntos, aba Jogo), que o jogo não tem nos menus dele
   ([issue #6](https://github.com/KaueSantosOFC/OlympusPort/issues/6)) (A332).
+- Chão branco no pátio superior, na cena da besta ([issue #7](https://github.com/KaueSantosOFC/OlympusPort/issues/7)):
+  a limpeza de cor e profundidade feita por um draw (DEPTH_CLEAR_ENABLE) gravava o z do próprio draw por cima da
+  limpeza, os reflexos do chão molhado falhavam todos e o shader do chão caía no mapa de cubo, branco. O draw de limpeza
+  não grava mais o próprio z (A353).
 
 ## Resolvido desde a lista de 03/12
 

@@ -5724,3 +5724,22 @@ sessao compara.
   leituras dele falharem da metade em diante, para teste (nada muda no cartao).
 - Console: com BAS200.WAD simulado, o save "Cidade de Olimpia" mostra "Arquivo do jogo danificado" com o caminho do
   arquivo e o simbolo de carregamento seguindo, sem crash.
+
+## 2026-12-21 — A353: chao branco no patio superior (issue #7)
+
+- Relato (issue #7): carregando o autosave do patio superior e entrando na cena da besta, o chao fica todo branco, em
+  todas as versoes. Com o save do jogador o branco aparece no console ja na vista do spawn.
+- O chao molhado e um draw so (programa 184) com reflexo planar. O pixel shader le o alvo de reflexo (meia resolucao,
+  RGBA8, espelhado); onde o texel e exatamente (0,0,0,1), o "nada refletido", usa o mapa de cubo do ambiente (BC3, LOD
+  >= 4) multiplicado por 147,7. Uma copia do alvo de reflexo feita na hora do draw mostrou o alvo 100% (0,0,0,255): o
+  chao inteiro ia para o cubo, branco.
+- Causa: o primeiro draw da passada de reflexo (um retangulo, programa 3) limpa cor e profundidade num draw so, com
+  DB_RENDER_CONTROL.DEPTH_CLEAR_ENABLE. O renderer limpava a profundidade para DB_DEPTH_CLEAR (1,0), mas o draw rodava
+  em seguida com escrita de profundidade e funcao ALWAYS e gravava o proprio z por cima (o VS do retangulo poe z = 0).
+  No GCN, com esse bit, o DB grava o valor de limpeza, nao o z do shader. Os ~250 draws refletidos (LEQUAL) falhavam
+  todos. As limpezas so de profundidade nao tinham o problema (o draw e pulado), por isso o resto do jogo estava certo.
+- Correcao (gow3_render_dk.cpp, ApplyState): um draw com depth_clear_enable nao escreve o proprio z; a limpeza fica.
+  live_cmd "zlimpa 0|1" (padrao 1) e a linha periodica "draws de limpeza (DEPTH_CLEAR_ENABLE) sem escrever o proprio
+  z: N" no log (~1 por quadro nessa area). Nao muda o hash do tradutor nem o codigo do jogo.
+- Console, save do jogador: brilho medio do chao na vista do spawn 45,8 (correcao) contra 189,6 (sem); no patio da
+  besta 27,7 contra 189,5. O alvo de reflexo agora tem a cena refletida (paredes, pilares, Kratos). FPS igual.
