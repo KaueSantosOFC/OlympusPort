@@ -257,6 +257,14 @@ std::string ToGlsl(std::vector<u32>&& spirv, Gow3::TranslatedStage& st, const ch
             st.outputs.push_back({int(glsl.get_decoration(r.id, spv::DecorationLocation))});
     std::string out = WithoutSampleQueries(DropUnusedTypeExtensions(glsl.compile()));
     st.uses_base_instance = out.find("uniform int SPIRV_Cross_BaseInstance") != std::string::npos;
+    /* A366: compiled with UAM's mul_zero_wins (third_party/uam compiler_iface.cpp looks for this line): every
+     * multiply in FMZ mode, 0 * anything = 0, the GCN legacy multiplies (shadPS4's V_MUL_LEGACY_F32) */
+    {
+        size_t insert = out.find('\n');
+        insert = insert == std::string::npos ? 0 : insert + 1;
+        while (out.compare(insert, 10, "#extension") == 0) insert = out.find('\n', insert) + 1;
+        out.insert(insert, "#define GOW3_FMZ 1\n");
+    }
     return out;
 }
 

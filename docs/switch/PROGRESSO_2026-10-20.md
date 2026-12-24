@@ -6025,3 +6025,27 @@ sessao compara.
   Reino de Hades e caverna parados (presos na GPU): sem mudanca. Nada muda no tradutor: o [Y] continua valendo.
 - Build publica (gerada do repositorio): luta de Olimpia com tudo desligado/ligado 28,31 / 29,96 FPS (draws 31,6 /
   29,6 ms por quadro), 0 falhas de audio, sem crash, imagem normal.
+
+## 2026-12-24 — A366: as multiplicacoes legacy do GCN pelo modo FMZ da GPU (issue #10)
+
+- Issue #10: no andar de cima da Chama Sagrada, o fogo da Caixa de Pandora fica com blocos pretos grandes alguns
+  segundos depois de girar a manivela (0.1.7 e 0.1.9). Nao reproduzido aqui (a manivela nao foi acionada pelo
+  controle remoto do console), mas a varredura dos shaders do jogo achou uma diferenca de semantica que produz isso.
+  Os shaders do GOW3 usam as multiplicacoes "legacy" do GCN, em que 0 x qualquer coisa da 0 mesmo com infinito ou NaN:
+  nos 27944 shaders dos WADs, 445 mil V_MUL_LEGACY_F32, 235 mil V_MAC_LEGACY_F32 e 172 mil V_MAD_LEGACY_F32, ao lado
+  de 2,4 milhoes de multiplicacoes comuns. O tradutor so fazia a V_MUL_LEGACY (comparacao e selecao); a MAC e a MAD
+  legacy viravam multiplicacao comum, e 0 x infinito dava NaN, que sai preto na tela e se espalha em blocos nos
+  filtros de reducao. A fonte comum do infinito e a V_RSQ_CLAMP_F32 (normalizacoes, 120 mil), feita sem o limite:
+  rsq(0) dava infinito em vez de FLT_MAX.
+- A366: cada estagio traduzido leva a linha "#define GOW3_FMZ 1" (gow3_shader.cpp, ToGlsl), e o UAM, ao achar a
+  linha, compila com mul_zero_wins (third_party/uam, compiler_iface.cpp): todas as multiplicacoes saem no modo FMZ da
+  propria GPU (FMUL/FFMA.FMZ do Maxwell), sem custo. As multiplicacoes comuns tambem ganham o FMZ, o que so muda o
+  resultado onde o proprio PS4 daria NaN. V_RSQ_CLAMP_F32 e V_RCP_CLAMP_F32 limitadas a +-FLT_MAX. A selecao da
+  V_MUL_LEGACY fica, agora redundante: o reconhecimento dos lacos de luz (gow3_lightcull.h) procura esse GLSL, e sem
+  ela nao ha corte de luzes nem VS rapido (Reino de Hades a 20,6 FPS numa primeira versao).
+- No PC: 132 pixel shaders do jogo compilados pelo UAM com e sem FMZ, 42100 instrucoes nos dois.
+- Console, Reino de Hades parado (a GPU e o limite): A366 36,3 e 33,3 FPS, a versao anterior 35,7 (33,6 e 36,1 em
+  outras sessoes do mesmo dia: a cena varia com os inimigos); GPU por draw igual (~20 us na passada principal),
+  0 falhas de compilacao, imagem normal. Build publica (gerada do repositorio): 38,6 FPS, 0 falhas de compilacao em
+  537 programas, VS rapido em 200, imagem normal.
+- O tradutor mudou (hash 0xa77371f5c07101d2): o [Y] precisa ser refeito.

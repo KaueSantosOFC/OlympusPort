@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <limits>
 #include "shader_recompiler/frontend/opcodes.h"
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/attribute.h"
@@ -23,7 +24,7 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
         return V_SUB_F32(inst);
     case Opcode::V_SUBREV_F32:
         return V_SUBREV_F32(inst);
-    case Opcode::V_MAC_LEGACY_F32:
+    case Opcode::V_MAC_LEGACY_F32: /* A366: legacy (0 * anything = 0) by the shader's FMZ mode, see V_MUL_LEGACY_F32 */
         return V_MAC_F32(inst);
     case Opcode::V_MUL_LEGACY_F32:
         return V_MUL_LEGACY_F32(inst);
@@ -180,9 +181,9 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
     case Opcode::V_RCP_IFLAG_F32:
         return V_RCP_F32(inst);
     case Opcode::V_RCP_CLAMP_F32:
-        return V_RCP_F32(inst);
+        return V_RCP_CLAMP_F32(inst);
     case Opcode::V_RSQ_CLAMP_F32:
-        return V_RSQ_F32(inst);
+        return V_RSQ_CLAMP_F32(inst);
     case Opcode::V_RSQ_LEGACY_F32:
         return V_RSQ_F32(inst);
     case Opcode::V_RSQ_F32:
@@ -413,7 +414,7 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
         return V_CMP_CLASS_F32(inst);
 
         // VOP3a
-    case Opcode::V_MAD_LEGACY_F32:
+    case Opcode::V_MAD_LEGACY_F32: /* A366: legacy by the shader's FMZ mode, see V_MUL_LEGACY_F32 */
         return V_MAD_F32(inst);
     case Opcode::V_MAD_F32:
         return V_MAD_F32(inst);
@@ -604,9 +605,16 @@ void Translator::V_MUL_F32(const GcnInst& inst) {
 }
 
 void Translator::V_MUL_LEGACY_F32(const GcnInst& inst) {
-    // GCN V_MUL_LEGACY_F32: if either source is zero, the result is +0.0
-    // regardless of the other operand (even if NaN or Inf).
-    // Standard IEEE multiply would produce NaN for 0 * Inf.
+    // GCN V_MUL_LEGACY_F32 (and V_MAC_LEGACY_F32, V_MAD_LEGACY_F32): if either source is zero, the
+    // product is +0.0 whatever the other operand (Inf or NaN too); IEEE gives NaN for 0 * Inf.
+    // A366: the GOW3 shaders use them everywhere (445k MUL, 235k MAC and 172k MAD legacy in 27944
+    // shaders, next to 2.4M ordinary multiplies), and the MAC/MAD legacy were plain multiply-adds
+    // here: NaN (black blocks, issue #10) where the PS4 gives 0. Every translated stage is now
+    // compiled with UAM's mul_zero_wins (the "#define GOW3_FMZ" line of gow3_shader.cpp's ToGlsl):
+    // the GPU's own FMZ mode (FMUL/FFMA.FMZ on Maxwell), at no cost; the ordinary multiplies get it
+    // too, which differs only where the PS4 itself makes a NaN. This one keeps its compare and
+    // select, now redundant: Gow3LightCull (gow3_lightcull.h) recognizes the light loops by that GLSL
+    // (A366 without it: no light culling nor faster light VS, save 9 at 20.6 FPS instead of 33-36).
     const IR::F32 src0{GetSrc<IR::F32>(inst.src[0])};
     const IR::F32 src1{GetSrc<IR::F32>(inst.src[1])};
     const IR::F32 zero{ir.Imm32(0.0f)};
@@ -1064,6 +1072,20 @@ void Translator::V_RCP_F64(const GcnInst& inst) {
 void Translator::V_RSQ_F32(const GcnInst& inst) {
     const IR::F32 src0{GetSrc<IR::F32>(inst.src[0])};
     SetDst(inst.dst[0], ir.FPRecipSqrt(src0));
+}
+
+/* A366: the _CLAMP forms give +-FLT_MAX instead of +-Inf (rsq(0), rcp(0)); the GOW3 shaders use
+ * V_RSQ_CLAMP_F32 in normalizations (120k in 27944 shaders) */
+void Translator::V_RSQ_CLAMP_F32(const GcnInst& inst) {
+    const IR::F32 src0{GetSrc<IR::F32>(inst.src[0])};
+    SetDst(inst.dst[0], IR::F32{ir.FPClamp(ir.FPRecipSqrt(src0), ir.Imm32(-std::numeric_limits<float>::max()),
+                                           ir.Imm32(std::numeric_limits<float>::max()))});
+}
+
+void Translator::V_RCP_CLAMP_F32(const GcnInst& inst) {
+    const IR::F32 src0{GetSrc<IR::F32>(inst.src[0])};
+    SetDst(inst.dst[0], IR::F32{ir.FPClamp(ir.FPRecip(src0), ir.Imm32(-std::numeric_limits<float>::max()),
+                                           ir.Imm32(std::numeric_limits<float>::max()))});
 }
 
 void Translator::V_SQRT_F32(const GcnInst& inst) {

@@ -1,3 +1,4 @@
+#include <cstring>
 #include "compiler_iface.h"
 #include "uam_log.h"
 
@@ -308,6 +309,10 @@ bool DekoCompiler::CompileGlsl(const char* glsl)
 	m_info.bin.source = m_tgsi;
 	m_info.bin.smemSize = glsl_program_compute_get_shared_size(m_glsl); // Total size of glsl shared variables. (translation process doesn't actually need this, but for the sake of consistency with nouveau, we keep this value here too)
 	m_info.driverPriv = m_glsl;
+	// gow3 (A366): "#define GOW3_FMZ" in the source (gow3_shader.cpp's ToGlsl, every translated PS4 stage): all
+	// multiplies with 0 * anything = 0 (FMUL/FFMA.FMZ), the GCN legacy multiplies the game's shaders are made of
+	if (std::strstr(glsl, "\n#define GOW3_FMZ 1\n"))
+		m_info.io.mul_zero_wins = true;
 	int ret = nv50_ir_generate_code(&m_info);
 	if (ret < 0)
 	{
