@@ -263,9 +263,33 @@ static Super s_super[SB_MAX];
 static int s_super_count;
 static bool s_align_on = true;
 static uint64_t s_src_super, s_src_single, s_src_4k; /* chunks mapped from each kind of block */
+/* A367: 2 MB of the loader's pages for each code block codigo_2m.c moved (free heap that malloc cannot reach): used only
+ * when the heap has no 2 MB aligned block left, before the 4 KB aligned way (they are in 4 KB pages too) */
+#define DON_MAX 32
+static void *s_don[DON_MAX];
+static int s_don_count, s_don_total;
+static uintptr_t s_don_lo = UINTPTR_MAX, s_don_hi;
+static uint64_t s_src_don;
+static bool s_don_first; /* lazy_mem_selftest: its code memory chunk from a lent one, so that path is checked at start */
+
+void lazy_mem_donate(void *chunk) {
+    mutexLock(&s_lock);
+    if (s_don_total < DON_MAX) {
+        s_don[s_don_count++] = chunk;
+        s_don_total++;
+        if ((uintptr_t)chunk < s_don_lo) s_don_lo = (uintptr_t)chunk;
+        if ((uintptr_t)chunk + CHUNK > s_don_hi) s_don_hi = (uintptr_t)chunk + CHUNK;
+    }
+    mutexUnlock(&s_lock);
+}
 
 /* under s_lock */
 static void *src_alloc(void) {
+    if (s_don_first && s_don_count) {
+        s_don_first = false;
+        s_src_don++;
+        return s_don[--s_don_count];
+    }
     if (s_align_on) {
         for (int i = 0; i < s_super_count; i++) {
             const uint32_t free_slots = ~s_super[i].used & ((1u << SB_CHUNKS) - 1);
@@ -291,6 +315,10 @@ static void *src_alloc(void) {
             return one;
         }
     }
+    if (s_don_count) {
+        s_src_don++;
+        return s_don[--s_don_count];
+    }
     void *p = memalign(0x1000, CHUNK);
     if (p) s_src_4k++;
     return p;
@@ -298,6 +326,10 @@ static void *src_alloc(void) {
 
 /* under s_lock */
 static void src_free(void *p) {
+    if ((uintptr_t)p >= s_don_lo && (uintptr_t)p < s_don_hi) {
+        s_don[s_don_count++] = p;
+        return;
+    }
     for (int i = 0; i < s_super_count; i++) {
         const uintptr_t off = (uintptr_t)p - (uintptr_t)s_super[i].base;
         if (off >= (size_t)SB_CHUNKS * CHUNK) continue;
@@ -531,9 +563,10 @@ void lazy_mem_report_regions(FILE *out) {
     uint32_t free_slots = 0;
     for (int i = 0; i < s_super_count; i++) free_slots += SB_CHUNKS - (uint32_t)__builtin_popcount(s_super[i].used);
     fprintf(out, "[MEM] blocos do heap atras dos chunks (A325): %s; %llu de superblocos de 32 MB (%d, %u MB livres neles), "
-                 "%llu avulsos alinhados a 2 MB, %llu alinhados so a 4 KB\n",
+                 "%llu avulsos alinhados a 2 MB, %llu alinhados so a 4 KB; emprestados pelo A367 %d (%d livres, %llu usos)\n",
             s_align_on ? "alinhados a 2 MB" : "alinhados a 4 KB (mem_blocos_4k)", (unsigned long long)s_src_super, s_super_count,
-            free_slots * (CHUNK >> 20), (unsigned long long)s_src_single, (unsigned long long)s_src_4k);
+            free_slots * (CHUNK >> 20), (unsigned long long)s_src_single, (unsigned long long)s_src_4k, s_don_total,
+            s_don_count, (unsigned long long)s_src_don);
     mutexUnlock(&s_lock);
 }
 
@@ -622,7 +655,10 @@ void lazy_mem_selftest(void) {
         g->src = src;
         g->code = true;
         mutexUnlock(&s_lock);
-        if (commit(g->base, 0)) {
+        s_don_first = true;
+        const bool committed = commit(g->base, 0);
+        s_don_first = false;
+        if (committed) {
             volatile uint32_t *q = (volatile uint32_t *)g->base;
             q[16] = 0x87654321;
             s_code_ok = q[16] == 0x87654321;

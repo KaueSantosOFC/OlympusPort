@@ -1,4 +1,4 @@
-# Pendências (23/12/2026)
+# Pendências (24/12/2026)
 
 O que ainda falta ou está errado, do mais visível ao menos. O diário de cada investigação está em
 [PROGRESSO_2026-10-20.md](PROGRESSO_2026-10-20.md).
@@ -26,7 +26,8 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
    a CPU da thread de GPU (gravar cada draw custa ~13–16 µs; medido com o `gpuperfil`), não a GPU. Dividir a gravação
    entre threads não compensa (na luta não sobra núcleo livre); o caminho foi cortar trabalho de cada draw: A363–A365
    (cortes pequenos, buscas adiantadas na memória e a cópia para o anel de upload numa passada) +5,8% na luta
-   (28,3 → 30,0 FPS na build pública). A325 (memória do jogo em páginas de 2 MB) deu +3,8% numa cena parada limitada pela CPU;
+   (28,3 → 30,0 FPS na build pública). A325 (memória do jogo em páginas de 2 MB) deu +3,8% numa cena parada limitada pela CPU, e A367
+   (o código do NRO também em blocos de 2 MB) +0,9%;
    A331 (o host ocioso acordado sem segurar a trava do HLE) +1,4% na caverna e +0,4 a +4% na luta. O giro curto na
    trava disputada ("tspin 5") deu +1% na caverna; falta medir na luta antes de virar padrão. No código traduzido:
    A334 (embaralhamentos como duas permutações) +0,4%, A336 (o spill sem zerar a metade de cima) +0,5 a +1,0% e A337
@@ -79,11 +80,21 @@ Regra do projeto: nada derivado do jogo é distribuído. O repositório leva có
     H.265 (menos espaço no SD).
 19. Arredondamento da lente de Hera (portado do GOW3rehooked): em todas as versões publicadas, e o save da issue #2
     (no Skorpius) já passou do jardim de Hera; provavelmente funciona, falta ver no console.
-20. Código do NRO em páginas grandes: o hbloader mapeia o .text (~36 MB) a partir do heap só alinhado a 4 KB, então
-    o código também anda em páginas de 4 KB (o mesmo problema que a A325 resolveu nos dados). Agrupar o código quente
-    (PGO, item 14, ou uma ordem de seções pelo perfil) reduz as páginas tocadas por quadro.
-21. IntroLoaderThread esperando o contador de flips em laço (0x185510 -> f_0x1a1500, ~5% de um núcleo nas lutas):
-    trocar por uma espera de verdade. Medir antes: alongar esperas de outras threads do jogo piorou o fps (A324).
+
+## Resolvido desde a lista de 23/12
+
+- Código do NRO em páginas grandes (era o item 20): o hbloader mapeia o código num endereço alinhado só a 4 KB, então
+  o kernel o mapeava em páginas de 4 KB. No início do programa, os blocos de 2 MB inteiros do .text são copiados para o
+  heap alinhado e mapeados de novo no mesmo endereço; as páginas antigas do carregador ficam de reserva para a memória
+  sob demanda do jogo. +0,9% na caverna parada com a CPU no limite (A367).
+- Blocos pretos no fogo da Caixa de Pandora, alguns segundos depois de girar a manivela na Chama Sagrada
+  ([issue #10](https://github.com/KaueSantosOFC/OlympusPort/issues/10)): os shaders do jogo usam as multiplicações
+  "legacy" do GCN (0 × qualquer coisa = 0, mesmo com infinito), e o tradutor fazia as formas de multiplicação e soma
+  como conta comum: 0 × infinito dava NaN, preto. Todo shader traduzido agora compila no modo FMZ da GPU do Switch,
+  que segue a mesma regra, e os recíprocos limitados (V_RSQ_CLAMP_F32, V_RCP_CLAMP_F32) param no maior float (A366,
+  v0.1.10-alpha).
+- A IntroLoaderThread esperando o contador de flips em laço (era o item 21): nos logs de 17/12 a 24/12 ela termina
+  ao sair do carregamento inicial, antes de o jogo começar, e não roda nas lutas. Só ocupa núcleo nesse carregamento.
 
 ## Resolvido desde a lista de 11/12
 

@@ -611,6 +611,8 @@ int main(int argc, char* argv[]) {
     (void)argv;
     /* the process's cores, and the forwarder's four-core NPDM (A181), before any thread is made */
     four_core_init();
+    /* A367: the NRO's code in 2 MB blocks (codigo_2m.c), before any thread and before the heap is carved */
+    { extern void codigo_2m_init(void); codigo_2m_init(); }
 
     SwitchConfig config = {
         .render_width  = SWITCH_RENDER_540P_WIDTH,
@@ -659,6 +661,7 @@ int main(int argc, char* argv[]) {
         setvbuf(stderr, NULL, _IONBF, 0);
         fprintf(log_f, "=== God of War III Remastered — Switch Lite Log ===\n");
         fprintf(log_f, "[LAUNCHER] Console de diagnostico inicializado.\n");
+        { extern void codigo_2m_report(FILE *f); codigo_2m_report(log_f); }
         gow3_log_flush();
     }
     lazy_mem_report_init();

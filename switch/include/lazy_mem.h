@@ -15,6 +15,8 @@ void lazy_mem_set_near(bool on);
 bool lazy_mem_near_region(uintptr_t *base, size_t *size);
 /* Takes `size` bytes of the stack region at start-up, before threads exist */
 void lazy_mem_init(size_t size);
+/* A367: a 2 MB chunk of free heap that malloc does not own (codigo_2m.c), for when the heap runs out */
+void lazy_mem_donate(void *chunk);
 void lazy_mem_report_init(void);
 /* Whether the layout can start the game: a slice holds the GPU pool or the engine arena (false:
  * the main stack split the region badly) */

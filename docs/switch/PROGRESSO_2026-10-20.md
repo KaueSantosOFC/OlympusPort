@@ -6049,3 +6049,27 @@ sessao compara.
   0 falhas de compilacao, imagem normal. Build publica (gerada do repositorio): 38,6 FPS, 0 falhas de compilacao em
   537 programas, VS rapido em 200, imagem normal.
 - O tradutor mudou (hash 0xa77371f5c07101d2): o [Y] precisa ser refeito.
+
+## 2026-12-24 — A367: o código do NRO em blocos de 2 MB
+
+- O hbloader lê o NRO para o início do heap dele e o mapeia (svcMapProcessCodeMemory) num endereço aleatório alinhado
+  só a 4 KB. O heap é feito de blocos físicos de 2 MB, mas um mapeamento só usa um bloco desses onde o endereço virtual
+  e o físico coincidem módulo 2 MB: o .text (~27 MB, quase todo o jogo traduzido, de perfil plano) rodava em páginas de
+  4 KB, o mesmo problema que a A325 resolveu nos dados.
+- A367 (`switch/source/codigo_2m.c`, chamado no início do main, antes de qualquer thread): os blocos de 2 MB inteiros
+  dentro do .text (12 ou 13, conforme o endereço sorteado) são copiados para um bloco do heap alinhado a 2 MB, e cada
+  um é mapeado de novo no mesmo endereço a partir da cópia (desfaz o mapeamento do carregador, mapeia a cópia, R-X).
+  A troca é feita por uma rotina em assembly que fica em .text.unlikely (o começo do .text) e nunca está dentro do
+  bloco que troca; se um passo falha, as páginas do carregador voltam. As páginas do carregador são achadas pelo heap
+  que ele nos dá (o bloco travado que termina onde o nosso heap começa, do tamanho do NRO). Leva ~15 ms.
+- As páginas antigas desses blocos viram heap livre que o malloc não alcança: vão para a memória sob demanda do jogo
+  (`lazy_mem_donate` em lazy_mem.c), que só as usa quando o heap não tem mais bloco alinhado de 2 MB (antes do caminho
+  antigo alinhado a 4 KB). O autoteste da memória de código no início usa uma delas, então esse caminho é conferido em
+  toda abertura. Custo: a cópia, ~24-26 MB de heap.
+- `sdmc:/switch/gow3/codigo_4k` (um arquivo que começa com `0` conta como ausente) desliga. Sem o handle do processo
+  (o Eden) não é feito. Linha no log: `[MEM] A367 codigo em blocos de 2 MB: N de N blocos ...`.
+- Console, save Cidade de Olímpia parado na caverna, fps sem trava de 30, bloom e profundidade de campo desligados (a
+  main limita), uma abertura por modo: 2 MB 55,54 / 55,38 / 55,58 FPS, 4 KB 55,06 / 54,91 / 54,98 (+0,9%); main
+  rodando 17,37-17,41 contra 17,50-17,54 ms por quadro. 0 crashes; todos os blocos trocados em todas as aberturas.
+- Build pública (gerada do repositório) na mesma caverna: 56,87 FPS, main rodando 16,96 ms por quadro, 13 de 13 blocos,
+  o autoteste com uma página emprestada ok, imagem normal. Nada muda no tradutor: o [Y] continua valendo.
